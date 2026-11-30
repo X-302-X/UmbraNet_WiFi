@@ -666,13 +666,23 @@ fn run_common_stop(
         Outcome::CloseFailed { error } => return Err(error),
         Outcome::Closed { worker_error } => worker_error,
     };
+    // Даже после join и close нельзя уничтожать единственного владельца
+    // неопределённого оригинала. Неизвестность mutex также не считается пустой
+    // ячейкой; в этом случае ресурсы остаются в состоянии ошибки.
+    let retained_status = supervisor
+        .retained_failure_status()
+        .map_err(|_| "Состояние сохранённой записи DPI недоступно".to_string())?;
+    // Подтверждённое удаление записи тоже не превращает прежнюю ошибку в успех.
+    let keep_supervisor = retained_status.present || retained_status.discarded_after_acknowledgement;
     {
         let mut inner = strategy
             .lock()
             .map_err(|_| "Состояние DPI недоступно после закрытия".to_string())?;
         inner.channel = None;
         inner.stop = None;
-        inner.supervisor = None;
+        if !keep_supervisor {
+            inner.supervisor = None;
+        }
         inner.running_id = None;
         drain_events(&mut inner);
         inner.events = None;
@@ -684,6 +694,16 @@ fn run_common_stop(
             .map_err(|_| "Состояние общей остановки недоступно".to_string())?;
         view.owned_closed = true;
         view.message = worker_error.clone();
+    }
+    if keep_supervisor {
+        // Удаление записи не отменяет неопределённость исходной отправки и не
+        // разрешает автоматически повторить её или остановить общую службу.
+        let message = if retained_status.present {
+            "Сохранена неопределённая запись DPI; доставка не подтверждена. Закрытие приложения уничтожит запись; общая служба автоматически не останавливалась"
+        } else {
+            "Запись DPI удалена после подтверждения; доставка не подтверждена, общая служба автоматически не останавливалась"
+        };
+        return Err(message.into());
     }
     // Диагностический handle тоже нужно закрыть до остановки общей службы.
     let mut view = diagnostics.view()?;

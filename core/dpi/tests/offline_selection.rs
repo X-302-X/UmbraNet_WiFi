@@ -200,3 +200,37 @@ fn ech_outer_name_remains_unknown_after_handshake_and_buffering() {
         Err(Error::Unavailable)
     );
 }
+
+#[test]
+fn quic_rfc_candidate_uses_frozen_snapshot_and_revokes_on_close() {
+    use umbranet_dpi::traffic::quic_connections::{Config, Connections, Error};
+    let dir = Temp::new();
+    let mut store = Store::open(&dir.0).unwrap();
+    store.apply("add_domain", "example.com", true).unwrap();
+    let plan = store.prepare_session(&strategy()).unwrap();
+    store.apply("remove_domain", "example.com", false).unwrap();
+    store.apply("add_domain", "other.example", true).unwrap();
+    let key = FlowKey::new(
+        "192.0.2.1:50000".parse().unwrap(),
+        "198.51.100.2:443".parse().unwrap(),
+        Transport::Udp,
+    )
+    .unwrap();
+    let packet = include_bytes!("fixtures/uz1/quic_rfc9001_client_initial.bin");
+    let mut flows = Connections::new(Config::new(3, 4096, 10, 30, 5).unwrap());
+    let token = flows.open(key.clone(), packet, 1).unwrap();
+    assert_eq!(
+        plan.offline_quic_candidate(&mut flows, &key, token, 1),
+        Ok(Match::Domain("example.com".into()))
+    );
+    let current = store.prepare_session(&strategy()).unwrap();
+    assert_eq!(
+        current.offline_quic_candidate(&mut flows, &key, token, 1),
+        Ok(Match::Unknown)
+    );
+    flows.close(&key, token, 2).unwrap();
+    assert_eq!(
+        plan.offline_quic_candidate(&mut flows, &key, token, 2),
+        Err(Error::NotFound)
+    );
+}

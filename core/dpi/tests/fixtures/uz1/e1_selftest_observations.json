@@ -49,6 +49,21 @@
       "name": "multi_profile_proto_isolation",
       "ok": true,
       "detail": "TCP->Some(7) (надо 7, не 2)"
+    },
+    {
+      "name": "fake_http_cycling",
+      "ok": true,
+      "detail_summary": "В синтетическом выводе: 3 fake HTTP с payload AAA, BBB, AAA, затем 3 части; IPv4 ID по порядку 1–6. Это не доказывает порядок двух fake-tls в Uz1."
+    },
+    {
+      "name": "quic_fake_decoy",
+      "ok": true,
+      "detail": "обманка: 'www.google.com', суммы UDP: true, blob: true"
+    },
+    {
+      "name": "decide_quic_target",
+      "ok": true,
+      "detail": "sni: 'www.youtube.com', фейки: 2, оригинал цел: true, вид: fake-quic"
     }
   ]
 }

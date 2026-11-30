@@ -8,8 +8,18 @@ pub mod active_supervisor;
 pub mod address;
 #[cfg(any(test, all(windows, target_arch = "x86_64")))]
 mod io_guard;
+pub mod original_ledger;
 #[cfg(any(test, all(windows, target_arch = "x86_64")))]
 pub(crate) mod packet_loop;
+// Только экспериментальный handoff; реальный Engine его не вызывает.
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+#[allow(dead_code)]
+mod worker_handoff;
+// Экспериментальный ограниченный аварийный drain: к WinDivert и engine не
+// подключён. Требует отдельной проверки политики и жизненного цикла.
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+#[allow(dead_code)]
+mod fault_drain;
 #[cfg(any(test, all(windows, target_arch = "x86_64")))]
 mod service_wait;
 pub mod tcp_checksum;

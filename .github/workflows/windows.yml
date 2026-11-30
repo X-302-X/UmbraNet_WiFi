@@ -33,8 +33,12 @@ jobs:
           $expected = '3865657c401fe13b6c30a0ca0fd280345d4c50a3759c60492de886b4ada8efe9'
           $actual = (Get-FileHash -LiteralPath 'strtegs_Uz/uz1.json' -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($actual -ne $expected) { throw "uz1.json differs from the original; expected SHA-256 $expected; checkout $actual. Upload the original file as bytes, not through a text editor." }
-      - name: Test DPI model
-        run: cargo test --locked --manifest-path core/dpi/Cargo.toml
+      # Tests compile examples as test targets; they do not run the loopback
+      # probe's main function or open the driver. DLL helper tests are offline.
+      - name: Test DPI models and all targets on Windows
+        run: cargo test --locked --all-targets --features loopback-probe --manifest-path core/dpi/Cargo.toml
+      - name: Run offline Uz1 example (no network traffic)
+        run: cargo run --locked --example offline_uz1_path --manifest-path core/dpi/Cargo.toml
       - name: Test diagnostic and control UI logic
         shell: pwsh
         run: |

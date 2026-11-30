@@ -70,6 +70,19 @@ impl SessionPlan {
         ))
     }
 
+    /// Совпадение только в офлайн-модели QUIC. FlowKey, CID и Initial AEAD
+    /// не удостоверяют отправителя или процесс, поэтому это не разрешение
+    /// изменять пакеты и не подключение модели к активному движку.
+    pub fn offline_quic_candidate(
+        &self,
+        connections: &mut crate::traffic::quic_connections::Connections,
+        key: &crate::flow::tracker::FlowKey,
+        token: crate::traffic::quic_connections::Token,
+        now: u64,
+    ) -> Result<crate::traffic::classifier::Match, crate::traffic::quic_connections::Error> {
+        connections.target_candidate(key, token, &self.snapshot, now)
+    }
+
     /// Анализ исходной Uz1 в неизменяемом снимке. Не выбирает пересекающиеся
     /// секции и не даёт разрешения на выполнение или открытие драйвера.
     pub fn inspect_uz1(&self) -> Result<crate::uz1_plan::Uz1Plan, String> {

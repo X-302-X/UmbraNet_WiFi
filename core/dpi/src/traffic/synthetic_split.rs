@@ -14,6 +14,7 @@ pub enum SplitError {
     EmptyPayload,
     InvalidCuts,
     TooManySegments,
+    InvalidOverlap,
 }
 
 /// Тестовый байтовый результат, не готовый для отправки в сеть.
@@ -60,6 +61,51 @@ fn write_checksums(raw: &mut [u8], ipv6: bool) {
         let checksum = finish_sum(sum_words(&raw[..20]));
         raw[10..12].copy_from_slice(&checksum.to_be_bytes());
     }
+}
+
+/// Офлайн-примитив: добавляет pattern перед полезной нагрузкой одного ранее
+/// созданного тестового сегмента и сдвигает TCP sequence назад по модулю 2^32.
+/// Pattern передаётся целиком; усечение/повторение не подразумевается.
+/// Не выбирает секцию и не утверждает, что e1 использует seqovl с multisplit:
+/// selftest e1 указывает на зависимость seqovl от disorder. Выход не для сети.
+pub fn prepend_overlap_fixture(
+    segment: &FixtureSegment,
+    pattern: &[u8],
+) -> Result<FixtureSegment, SplitError> {
+    let raw = segment.bytes();
+    let packet = parse_ip(raw).map_err(SplitError::Packet)?;
+    let tcp = packet.tcp.ok_or(SplitError::Unsupported)?;
+    if pattern.is_empty() {
+        return Err(SplitError::InvalidOverlap);
+    }
+    let ipv6 = raw[0] >> 4 == 6;
+    let ip_len = if ipv6 { 40 } else { 20 };
+    let header_len = ip_len + 20 + tcp.options.len();
+    let size = raw
+        .len()
+        .checked_add(pattern.len())
+        .ok_or(SplitError::InvalidOverlap)?;
+    if (if ipv6 { size - 40 } else { size }) > u16::MAX as usize {
+        return Err(SplitError::InvalidOverlap);
+    }
+    // FixtureSegment закрыт для внешнего создания и создаётся только после
+    // проверки исходного пакета split_fixture/split_timestamp_fixture.
+    let mut output = Vec::with_capacity(size);
+    output.extend_from_slice(&raw[..header_len]);
+    output.extend_from_slice(pattern);
+    output.extend_from_slice(packet.payload);
+    output[ip_len + 4..ip_len + 8].copy_from_slice(
+        &tcp.sequence
+            .wrapping_sub(pattern.len() as u32)
+            .to_be_bytes(),
+    );
+    if ipv6 {
+        output[4..6].copy_from_slice(&((size - 40) as u16).to_be_bytes());
+    } else {
+        output[2..4].copy_from_slice(&(size as u16).to_be_bytes());
+    }
+    write_checksums(&mut output, ipv6);
+    Ok(FixtureSegment(output))
 }
 
 /// `cuts` — строго возрастающие ненулевые offsets внутри TCP payload.

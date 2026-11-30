@@ -54,7 +54,7 @@ impl Config {
 }
 
 /// Маркер экземпляра, а не доказательство того, что пакет относится к нему.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Token(u64);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,6 +94,8 @@ struct Active {
     client_isn: u32,
     phase: Phase,
     prefix: TcpPrefix,
+    // Консервативный счётчик для офлайн-связки: повтор тоже считается.
+    payload_events: u8,
     created: u64,
     last_activity: u64,
 }
@@ -200,6 +202,7 @@ impl Connections {
                 client_isn,
                 phase: Phase::AwaitingSynAck,
                 prefix,
+                payload_events: 0,
                 created: now,
                 last_activity: now,
             }),
@@ -329,9 +332,47 @@ impl Connections {
             return Err(Error::Prefix(e));
         }
         if !data.is_empty() {
+            a.payload_events = a.payload_events.saturating_add(1);
             a.last_activity = now;
         }
         Ok(())
+    }
+
+    /// Только внутренняя офлайн-проверка: текущая вставка — единственное
+    /// наблюдавшееся payload-событие и начинается сразу за клиентским SYN.
+    /// Не доказывает полноту источника, реальное соединение или доставку.
+    pub(super) fn is_first_single_payload(
+        &mut self,
+        key: &FlowKey,
+        token: Token,
+        sequence: u32,
+        now: u64,
+    ) -> Result<bool, Error> {
+        self.advance(now)?;
+        let a = self.active(key, token)?;
+        Ok(matches!(a.phase, Phase::Established { .. })
+            && a.payload_events == 1
+            && sequence == a.client_isn.wrapping_add(1))
+    }
+
+    /// Только внутренний синтетический тест: все наблюдённые payload-события
+    /// остаются в группе, а первый её сегмент начинается сразу после SYN.
+    /// Счётчик насыщаемый, поэтому значения >=255 не подтверждаются.
+    pub(super) fn is_exact_initial_payload_history(
+        &mut self,
+        key: &FlowKey,
+        token: Token,
+        sequence: u32,
+        count: usize,
+        now: u64,
+    ) -> Result<bool, Error> {
+        self.advance(now)?;
+        let a = self.active(key, token)?;
+        Ok(count > 0
+            && count < u8::MAX as usize
+            && matches!(a.phase, Phase::Established { .. })
+            && usize::from(a.payload_events) == count
+            && sequence == a.client_isn.wrapping_add(1))
     }
 
     pub fn evidence(&mut self, key: &FlowKey, token: Token, now: u64) -> Result<Evidence, Error> {

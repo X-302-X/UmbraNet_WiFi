@@ -259,3 +259,202 @@ fn failed_user_shutdown_hands_cleanup_to_worker_even_when_worker_exits_first() {
     assert_eq!(channel.calls.load(Ordering::SeqCst), 1);
     assert_eq!(channel.closes.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn failed_shutdown_cannot_be_retried_and_worker_still_owns_cleanup() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    for close_fail in [false, true] {
+        let s = Arc::new(Supervisor::new());
+        let f = Arc::new(Fake::new(true, close_fail));
+        let flag = Arc::new(AtomicBool::new(false));
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let (ss, ff, stop) = (s.clone(), f.clone(), flag.clone());
+        let worker = thread::spawn(move || {
+            release_rx
+                .recv_timeout(Duration::from_secs(5))
+                .map_err(|e| e.to_string())?;
+            let report = ss
+                .finish_worker(&*ff, &stop, &Err("mock worker exit".into()), || {})
+                .unwrap();
+            Err(report.message)
+        });
+        let first = s.reserve_user_stop();
+        assert_eq!(first, StopClaim::User);
+        let worker = match s.stop(first, &*f, &flag, worker) {
+            Outcome::ShutdownFailed { worker, .. } => worker,
+            _ => panic!("expected synthetic shutdown failure"),
+        };
+        assert_eq!(f.shutdown.load(Ordering::SeqCst), 1);
+        assert_eq!(f.close.load(Ordering::SeqCst), 0);
+        // Даже повторное использование старой копии User claim не вызывает I/O.
+        let worker = match s.stop(first, &*f, &flag, worker) {
+            Outcome::ShutdownFailed { worker, error } => {
+                assert!(error.contains("недействительна"));
+                worker
+            }
+            _ => panic!("stale claim was accepted"),
+        };
+        assert_eq!(s.reserve_user_stop(), StopClaim::Worker);
+        assert_eq!(f.shutdown.load(Ordering::SeqCst), 1);
+        assert_eq!(f.close.load(Ordering::SeqCst), 0);
+        release_tx.send(()).unwrap();
+        match s.stop(StopClaim::Worker, &*f, &flag, worker) {
+            Outcome::Closed {
+                worker_error: Some(message),
+            } if !close_fail => {
+                assert!(message.contains("предыдущий Shutdown не подтверждён"));
+                assert!(message.contains("могли быть потеряны"));
+            }
+            Outcome::CloseFailed { error } if close_fail => assert!(error.contains("close failed")),
+            _ => panic!("worker cleanup outcome was hidden"),
+        }
+        assert_eq!(f.shutdown.load(Ordering::SeqCst), 1);
+        assert_eq!(f.close.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[test]
+fn unreserved_claims_do_not_start_io_or_consume_worker() {
+    let s = Supervisor::new();
+    let f = Fake::new(false, false);
+    let flag = AtomicBool::new(false);
+    let worker = thread::spawn(|| Ok(()));
+    let worker = match s.stop(StopClaim::User, &f, &flag, worker) {
+        Outcome::ShutdownFailed { worker, .. } => worker,
+        _ => panic!("unreserved User claim accepted"),
+    };
+    let worker = match s.stop(StopClaim::Worker, &f, &flag, worker) {
+        Outcome::ShutdownFailed { worker, .. } => worker,
+        _ => panic!("unreserved Worker claim accepted"),
+    };
+    assert!(!flag.load(Ordering::SeqCst));
+    assert_eq!(f.shutdown.load(Ordering::SeqCst), 0);
+    assert_eq!(f.close.load(Ordering::SeqCst), 0);
+    let claim = s.reserve_user_stop();
+    assert!(matches!(
+        s.stop(claim, &f, &flag, worker),
+        Outcome::Closed { worker_error: None }
+    ));
+    assert_eq!(f.shutdown.load(Ordering::SeqCst), 1);
+    assert_eq!(f.close.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn duplicate_user_claim_is_rejected_while_first_shutdown_is_in_progress() {
+    use std::sync::{mpsc, Mutex};
+    use std::time::Duration;
+    struct Blocking {
+        entered: mpsc::Sender<()>,
+        release: Mutex<mpsc::Receiver<()>>,
+        calls: AtomicUsize,
+        closes: AtomicUsize,
+    }
+    impl ActiveChannel for Blocking {
+        fn shutdown_recv(&self) -> io::Result<()> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.entered.send(()).unwrap();
+            self.release
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(5))
+                .map_err(|e| io::Error::other(e.to_string()))?;
+            Ok(())
+        }
+        fn close_checked(&self) -> io::Result<()> {
+            self.closes.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let c = Arc::new(Blocking {
+        entered: entered_tx,
+        release: Mutex::new(release_rx),
+        calls: AtomicUsize::new(0),
+        closes: AtomicUsize::new(0),
+    });
+    let s = Arc::new(Supervisor::new());
+    let flag = Arc::new(AtomicBool::new(false));
+    let claim = s.reserve_user_stop();
+    assert_eq!(claim, StopClaim::User);
+    let (ss, cc, ff) = (s.clone(), c.clone(), flag.clone());
+    let stopper = thread::spawn(move || ss.stop(claim, &*cc, &ff, thread::spawn(|| Ok(()))));
+    entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let spare = thread::spawn(|| Ok(()));
+    let spare = match s.stop(claim, &*c, &flag, spare) {
+        Outcome::ShutdownFailed { worker, .. } => worker,
+        _ => panic!("duplicate claim accepted"),
+    };
+    spare.join().unwrap().unwrap();
+    assert_eq!(c.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(c.closes.load(Ordering::SeqCst), 0);
+    release_tx.send(()).unwrap();
+    assert!(matches!(
+        stopper.join().unwrap(),
+        Outcome::Closed { worker_error: None }
+    ));
+    assert_eq!(c.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(c.closes.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn user_stop_close_panic_is_unconfirmed_and_retains_worker_error() {
+    struct ClosePanics {
+        shutdown: AtomicUsize,
+        close: AtomicUsize,
+    }
+    impl ActiveChannel for ClosePanics {
+        fn shutdown_recv(&self) -> io::Result<()> {
+            self.shutdown.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        fn close_checked(&self) -> io::Result<()> {
+            self.close.fetch_add(1, Ordering::SeqCst);
+            panic!("close panic")
+        }
+    }
+    for worker_panics in [false, true] {
+        let channel = ClosePanics {
+            shutdown: AtomicUsize::new(0),
+            close: AtomicUsize::new(0),
+        };
+        let supervisor = Supervisor::new();
+        let flag = AtomicBool::new(false);
+        let claim = supervisor.reserve_user_stop();
+        let worker = thread::spawn(move || -> Result<(), String> {
+            if worker_panics {
+                panic!("worker panic")
+            }
+            Err("synthetic send failure".into())
+        });
+        match supervisor.stop(claim, &channel, &flag, worker) {
+            Outcome::CloseFailed { error } => {
+                assert!(error.contains("закрытие WinDivert: panic"));
+                assert!(error.contains(if worker_panics {
+                    "потока DPI (panic)"
+                } else {
+                    "synthetic send failure"
+                }));
+            }
+            _ => panic!("close panic must not be treated as closed"),
+        }
+        assert!(flag.load(Ordering::Acquire));
+        assert_eq!(channel.shutdown.load(Ordering::SeqCst), 1);
+        assert_eq!(channel.close.load(Ordering::SeqCst), 1);
+        assert_eq!(supervisor.reserve_user_stop(), StopClaim::AlreadyClaimed);
+    }
+}
+
+#[test]
+fn public_retained_failure_status_is_false_for_a_new_coordinator() {
+    use umbranet_dpi::capture::active_supervisor::DiscardFailureError;
+    let supervisor = Supervisor::new();
+    assert_eq!(supervisor.has_retained_loop_failure(), Ok(false));
+    let status = supervisor.retained_failure_status().unwrap();
+    assert!(!status.present && !status.discarded_after_acknowledgement);
+    assert_eq!(
+        supervisor.acknowledge_and_discard_retained_failure(false),
+        Err(DiscardFailureError::ConsentRequired)
+    );
+}

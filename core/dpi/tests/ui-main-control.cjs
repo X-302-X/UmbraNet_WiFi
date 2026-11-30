@@ -21,14 +21,14 @@ function make() {
   for (const name of ['#catalog-search','#catalog-empty','#action-notice','.action-start','.action-restart','#combo-tabs','#route-vpn','#route-dpi']) ids[name] = new Element();
   const modes = ['vpn','combo','dpi'].map(mode => new Element({mode}));
   const calls = [], entries = [];
-  let running = false, failQuery = false, successfulStop = false, stopStarted = false, stopFailsAfterClose = false, workerFault = false, autoFault = false, recovering = false, watchCallback = null;
+  let running = false, failQuery = false, successfulStop = false, stopStarted = false, stopFailsAfterClose = false, stopFailureMessage = 'ошибка службы', workerFault = false, autoFault = false, recovering = false, watchCallback = null;
   const invoke = async (name) => {
     calls.push(name);
     if (name === 'dpi_control_status') {
       if (workerFault && !stopStarted) return {phase:'failed', owned_closed:true, auto_fault:autoFault, message:'неожиданное завершение; общий WinDivert не остановлен', service_status:null};
       if (recovering && !stopStarted) return {phase:'recovering', owned_closed:false, message:'Рабочий поток завершился; закрываем канал', service_status:null};
       if (stopStarted) return stopFailsAfterClose
-        ? {phase: 'failed', owned_closed: true, message: 'ошибка службы', service_status: null}
+        ? {phase: 'failed', owned_closed: true, message: stopFailureMessage, service_status: null}
         : {phase: 'complete', owned_closed: true, message: null, service_status: 'stopped'};
       return {phase: 'idle', owned_closed: false, message: null, service_status: null};
     }
@@ -51,7 +51,7 @@ function make() {
   };
   const window = { __TAURI_INTERNALS__: {invoke}, umbraJournal: {add: (...x) => entries.push(x), addRequired: (...x) => entries.push(x), stopAfterDpi: () => entries.push(["paused"])} };
   vm.runInNewContext(source, {document, window, setTimeout: (fn, ms) => { if (ms === 600) queueMicrotask(fn); if (ms === 1500) watchCallback = fn; return 1; }, clearTimeout() {}});
-  return {ids, modes, calls, entries, setRunning(v) {running = v;}, fail(v) {failQuery = v;}, allowStop() {successfulStop = true;}, failAfterClose() {successfulStop = true; stopFailsAfterClose = true;}, setWorkerFault() {workerFault = true;}, setAutoFault() {workerFault = true; autoFault = true;}, setRecovering() {recovering = true;}, async tickWatch() {assert(watchCallback); const cb=watchCallback; watchCallback=null; await cb();}};
+  return {ids, modes, calls, entries, setRunning(v) {running = v;}, fail(v) {failQuery = v;}, allowStop() {successfulStop = true;}, failAfterClose(message = 'ошибка службы') {successfulStop = true; stopFailsAfterClose = true; stopFailureMessage = message;}, setWorkerFault() {workerFault = true;}, setAutoFault() {workerFault = true; autoFault = true;}, setRecovering() {recovering = true;}, async tickWatch() {assert(watchCallback); const cb=watchCallback; watchCallback=null; await cb();}};
 }
 (async () => {
   const t = make();
@@ -111,6 +111,16 @@ function make() {
   assert(err.entries.some(([type,text]) => type === 'error' && text.includes('ошибка службы')));
   assert(err.entries.some(([type]) => type === 'paused'));
   assert.equal(err.ids['.action-start'].disabled, true);
+
+  // Имитация статуса bridge: закрытие handle не делает неопределённую запись
+  // успешной остановкой. Это тест JS, а не выполнение Rust bridge или драйвера.
+  const pending = make(); pending.setRunning(true);
+  pending.failAfterClose('Сохранена неопределённая запись DPI; доставка не подтверждена');
+  await pending.modes[2].click();
+  await pending.ids['.action-start'].click();
+  assert(pending.entries.some(([type,text]) => type === 'error' && text.includes('неопределённая запись')));
+  assert.equal(pending.ids['.action-start'].disabled, true);
+  assert(!pending.calls.includes('dpi_engine_start'));
 
   const recovery = make(); recovery.setRunning(true); recovery.allowStop();
   await recovery.modes[2].click(); recovery.setRecovering(); await recovery.tickWatch();

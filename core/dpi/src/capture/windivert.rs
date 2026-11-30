@@ -474,6 +474,75 @@ mod tests {
         assert!(compare_ipv4_header_checksum(&library, &original[..10]).is_err());
     }
 
+    // Офлайн-модель checksum-флагов из WinDivert 2.2.2 sys/windivert.c:
+    // вызываем DLL как драйвер для временных синтетических копий. Не вызывает
+    // WinDivertOpen/Send и НЕ проверяет live-драйвер, адаптер или доставку.
+    #[test]
+    fn official_dll_models_flag_dependent_reinjection_checksums() {
+        use crate::traffic::checksum::tcp_checksums;
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("driver")
+            .join("WinDivert.dll");
+        let library = Library::load(&path).unwrap();
+        let calc: CalcChecksumsFn = unsafe {
+            std::mem::transmute(library.symbol(b"WinDivertHelperCalcChecksums\0").unwrap())
+        };
+        fn bytes(s: &str) -> Vec<u8> {
+            s.as_bytes()
+                .chunks_exact(2)
+                .map(|x| u8::from_str_radix(std::str::from_utf8(x).unwrap(), 16).unwrap())
+                .collect()
+        }
+        let mut ipv4 = bytes("4500002b007b000040068e1bc0000201c63364029c4001bb00000064000001f5501804d25a090000616263");
+        ipv4[10..12].fill(0);
+        ipv4[36..38].fill(0);
+        let mut ipv6 = bytes("600000000017064020010db800000000000000000000000120010db80000000000000000000000029c4001bb00000064000001f5501804d2eacb0000616263");
+        ipv6[56..58].fill(0);
+        let originals = [ipv4, ipv6];
+        for (version, original) in originals.iter().enumerate() {
+            for (ip_flag, tcp_flag) in [(false, false), (false, true), (true, false), (true, true)]
+            {
+                let mut copy = original.clone();
+                // Driver sets NO_IP when IPChecksum=1, NO_TCP when TCPChecksum=1.
+                let flags = 2 | 4 | 16 | if ip_flag { 1 } else { 0 } | if tcp_flag { 8 } else { 0 };
+                assert_ne!(
+                    unsafe {
+                        calc(
+                            copy.as_mut_ptr().cast(),
+                            copy.len() as u32,
+                            ptr::null_mut(),
+                            flags,
+                        )
+                    },
+                    0
+                );
+                let result = tcp_checksums(&copy).unwrap();
+                assert_eq!(
+                    result.tcp_valid, !tcp_flag,
+                    "version={version} tcp_flag={tcp_flag}"
+                );
+                if version == 0 {
+                    assert_eq!(
+                        result.ipv4_header_valid,
+                        Some(!ip_flag),
+                        "ip_flag={ip_flag}"
+                    );
+                } else {
+                    assert_eq!(result.ipv4_header_valid, None);
+                }
+                // Разрешены изменения только IPv4 и TCP checksum в копии.
+                let mut normalized = copy.clone();
+                if version == 0 {
+                    normalized[10..12].copy_from_slice(&original[10..12]);
+                }
+                let tcp_offset = if version == 0 { 20 } else { 40 };
+                normalized[tcp_offset + 16..tcp_offset + 18]
+                    .copy_from_slice(&original[tcp_offset + 16..tcp_offset + 18]);
+                assert_eq!(&normalized, original);
+            }
+        }
+    }
+
     // Проверяет только синтаксис фильтров через DLL: WinDivertOpen не вызывается.
     #[test]
     fn official_library_compiles_filters_without_opening_driver() {
