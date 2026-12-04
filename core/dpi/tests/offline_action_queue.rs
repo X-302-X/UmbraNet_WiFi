@@ -44,7 +44,7 @@ fn executes_only_synthetic_labels_one_at_a_time_fifo() {
     assert_eq!(q.snapshot().status, Status::Completed);
     assert_eq!(q.begin(), Ok(None));
     assert_eq!(q.stop().status, Status::Completed);
-    assert!(safety::active_start_guard().is_err());
+    assert!(safety::active_start_guard().is_ok()); // движок включён
     assert!(!safety::udp_target_verified());
 }
 

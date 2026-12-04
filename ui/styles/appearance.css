@@ -19,10 +19,10 @@
 .card, .appearance-group { background-color: color-mix(in srgb, #12121e calc(var(--panel-opacity, 1) * 100%), transparent); }
 #routing .catalog-row { background: color-mix(in srgb, #12121e calc(var(--panel-opacity, 1) * 100%), transparent); }
 #routing .task-panel { background: color-mix(in srgb, #10101b calc(var(--panel-opacity, 1) * 100%), transparent); }
-.action, .reset-button, .sidebar-toggle, .subtab, .picker-row, .mode-switch button:not([aria-pressed="true"]) { background-color: color-mix(in srgb, #171325 calc(var(--button-opacity, 1) * 100%), transparent); }
-.action-start:disabled, .action-accent:disabled { background-color: color-mix(in srgb, #171325 calc(var(--button-opacity, 1) * 100%), transparent); }
+.action, .reset-button, .sidebar-toggle, .subtab, .picker-row, .mode-switch button:not([aria-pressed="true"]) { background-color: color-mix(in srgb, var(--surface) calc(var(--button-opacity, 1) * 100%), transparent); }
+.action-start:disabled, .action-accent:disabled { background-color: color-mix(in srgb, var(--surface) calc(var(--button-opacity, 1) * 100%), transparent); }
 .subtab.active, .picker-row[aria-pressed="true"] { background: color-mix(in srgb, color-mix(in srgb, var(--purple) 22%, #191925) calc(var(--button-opacity, 1) * 100%), transparent); }
-.mode-switch button[aria-pressed="true"] { background: linear-gradient(120deg, color-mix(in srgb, #8b6dff calc(var(--button-opacity, 1) * 100%), transparent), color-mix(in srgb, #5b9bff calc(var(--button-opacity, 1) * 100%), transparent)); }
+.mode-switch button[aria-pressed="true"] { background: linear-gradient(120deg, color-mix(in srgb, var(--purple) calc(var(--button-opacity, 1) * 100%), transparent), color-mix(in srgb, color-mix(in srgb, var(--purple) 55%, var(--pink)) calc(var(--button-opacity, 1) * 100%), transparent)); }
 .mode-switch button[data-mode="combo"][aria-pressed="true"] { background: linear-gradient(120deg, color-mix(in srgb, #6366f1 calc(var(--button-opacity, 1) * 100%), transparent), color-mix(in srgb, #a855f7 calc(var(--button-opacity, 1) * 100%), transparent)); }
 .mode-switch button[data-mode="dpi"][aria-pressed="true"] { background: linear-gradient(120deg, color-mix(in srgb, #ff6478 calc(var(--button-opacity, 1) * 100%), transparent), color-mix(in srgb, #f59e0b calc(var(--button-opacity, 1) * 100%), transparent)); }
 .field, input[type="color"] { background-color: color-mix(in srgb, #0e0b19 calc(var(--field-opacity, 1) * 100%), transparent); }
@@ -93,7 +93,7 @@ html[data-surface="transparent"] .app, html[data-surface="transparent"] .app.no-
 .dispatcher-handle:hover::before, .dispatcher-handle:focus-visible::before { box-shadow: 0 0 calc(9px * var(--element-glow, 1)) var(--purple); }
 .nav-drag-ghost { box-shadow: 0 14px 30px #0009, 0 0 calc(18px * var(--element-glow, 1)) color-mix(in srgb, var(--purple) 38%, transparent); }
 .service-icon { animation-name: custom-service-glow; }
-@keyframes custom-service-glow { from { box-shadow: 0 0 0 transparent; } to { box-shadow: 0 0 calc(12px * var(--element-glow, 1)) color-mix(in srgb, var(--accent) 30%, transparent); } }
+@keyframes custom-service-glow { from { box-shadow: 0 0 0 transparent; } to { box-shadow: 0 0 calc(12px * var(--element-glow, 1)) color-mix(in srgb, var(--accent, var(--purple)) 30%, transparent); } }
 
 /* Interface labels are not selectable; editable text keeps normal selection. */
 .app { user-select: none; -webkit-user-select: none; }
@@ -123,13 +123,13 @@ input, textarea, [contenteditable="true"] { user-select: text; -webkit-user-sele
 .mode-switch button[data-mode="combo"] { --mode-color: var(--combo-color, #8b6dff); --mode-foreground: var(--combo-foreground, #fff); }
 .mode-switch button[data-mode="dpi"] { --mode-color: var(--dpi-color, #8b6dff); --mode-foreground: var(--dpi-foreground, #fff); }
 .mode-switch button:not([aria-pressed="true"]) {
-  background: color-mix(in srgb, color-mix(in srgb, var(--mode-color) 18%, #171325) calc(var(--button-opacity, 1) * 100%), transparent);
+  background: color-mix(in srgb, color-mix(in srgb, var(--mode-color) 18%, var(--surface)) calc(var(--button-opacity, 1) * 100%), transparent);
 }
 .mode-switch button[aria-pressed="true"], .mode-switch button[data-mode="combo"][aria-pressed="true"], .mode-switch button[data-mode="dpi"][aria-pressed="true"] {
   color: var(--mode-foreground);
   background: color-mix(in srgb, var(--mode-color) calc(var(--button-opacity, 1) * 100%), transparent);
 }
-.topbar-actions .action-restart { background: color-mix(in srgb, var(--restart-color, #171325) calc(var(--button-opacity, 1) * 100%), transparent); color: var(--restart-foreground, #fff); border-color: var(--border); }
+.topbar-actions .action-restart { background: color-mix(in srgb, var(--restart-color, var(--surface)) calc(var(--button-opacity, 1) * 100%), transparent); color: var(--restart-foreground, #fff); border-color: var(--border); }
 .topbar-actions .action-start { background: color-mix(in srgb, var(--start-color, #8b6dff) calc(var(--button-opacity, 1) * 100%), transparent); color: var(--start-foreground, #fff); border-color: var(--border); }
 .topbar-actions .action-start[data-state="stop"] { background: color-mix(in srgb, var(--stop-color, #ed5969) calc(var(--button-opacity, 1) * 100%), transparent); color: var(--stop-foreground, #fff); }
 .topbar-actions .action:active { transform: scale(.97); }

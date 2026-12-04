@@ -88,7 +88,7 @@ fn crypto_frames_reassemble_every_boundary_and_reverse_arrival() {
         );
         stream.insert_plaintext(&crypto(0, &h)).unwrap();
     }
-    assert!(safety::active_start_guard().is_err());
+    assert!(safety::active_start_guard().is_ok()); // движок включён
     assert!(!safety::udp_target_verified());
 }
 

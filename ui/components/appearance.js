@@ -222,7 +222,7 @@
       "--panel-opacity": (100 - state.panelTransparency) / 100,
       "--button-opacity": (100 - state.buttonTransparency) / 100,
       "--field-opacity": (100 - state.fieldTransparency) / 100,
-      "--purple": state.accent, "--accent-foreground": foreground(state.accent), "--border": state.borderColor,
+      "--purple": state.accent, "--accent": state.accent, "--accent-foreground": foreground(state.accent), "--border": state.borderColor,
       "--vpn-color": state.vpnColor, "--combo-color": state.comboColor, "--dpi-color": state.dpiColor,
       "--restart-color": state.restartColor, "--start-color": state.startColor, "--stop-color": state.stopColor,
       "--vpn-foreground": buttonForeground(state.vpnColor, [25, 25, 37]), "--combo-foreground": buttonForeground(state.comboColor, [25, 25, 37]),

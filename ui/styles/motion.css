@@ -203,9 +203,49 @@
 }
 @keyframes service-breathe {
   from { box-shadow: 0 0 0 transparent; }
-  to { box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 30%, transparent); }
+  to { box-shadow: 0 0 12px color-mix(in srgb, var(--accent, var(--purple)) 30%, transparent); }
 }
 @keyframes bar-wave {
   from { transform: scaleY(0.2); opacity: 0.55; }
   to { transform: scaleY(1); opacity: 1; }
+}
+
+/* ── Выбор стратегии: то же поведение, что у вкладок бокового меню ───────────
+   Не отдельная анимация «по клику», а плавная смена состояния: фон и рамка
+   переходят за var(--ui-duration), у выбранной строки слева дышит полоска.
+   Работает и в библиотеке стратегий, и в списке главного меню. */
+:is(.strategy-row, .picker-list .picker-row) {
+  position: relative;
+  transition: background var(--ui-duration, .16s) ease, border-color var(--ui-duration, .16s) ease;
+}
+:is(.strategy-row, .picker-list .picker-row):not([aria-selected="true"]):not([aria-pressed="true"]):hover {
+  background: #ffffff0d;
+  border-color: color-mix(in srgb, var(--accent, var(--purple)) 45%, transparent);
+}
+:is(.strategy-row, .picker-list .picker-row)[aria-selected="true"]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 50%;
+  translate: 0 -50%;
+  height: 22px;
+  width: 3px;
+  border-radius: 3px;
+  background: var(--accent, var(--purple));
+  animation: indicator-glow 2.4s ease-in-out infinite alternate;
+}
+/* Наведение на уже выбранную строку: подсветка НЕ снимается.
+   Раньше :hover перебивал фон выбранной строки, и она «потухала» под мышью.
+   Теперь выбранная строка при наведении только ярче: тот же оттенок, больше
+   плотности, плюс мягкое свечение. Список значения не имеет — селектор без ID. */
+:is(.strategy-row, .picker-row)[aria-selected="true"]:hover,
+:is(.strategy-row, .picker-row)[aria-pressed="true"]:hover {
+  border-color: var(--accent, var(--purple));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent, var(--purple)) 45%, transparent),
+              0 0 14px color-mix(in srgb, var(--accent, var(--purple)) 22%, transparent);
+}
+/* Название выбранной строки чуть светлее — как у выбранной вкладки. */
+:is(.strategy-row, .picker-list .picker-row)[aria-selected="true"] strong {
+  color: var(--text);
+  transition: color var(--ui-duration, .16s) ease;
 }

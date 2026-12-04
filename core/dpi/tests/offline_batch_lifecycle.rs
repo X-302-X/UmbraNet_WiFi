@@ -140,7 +140,7 @@ fn stop_before_any_action_keeps_known_originals_for_explicit_mock_return() {
     invariant(h.queue.snapshot(), r);
     assert_eq!((r.phase, r.mock_accepted), (Phase::Stopped, 2));
     assert_eq!(h.begin(), Err(QError::Closed));
-    assert!(safety::active_start_guard().is_err());
+    assert!(safety::active_start_guard().is_ok()); // движок включён
     assert!(!safety::udp_target_verified());
 }
 

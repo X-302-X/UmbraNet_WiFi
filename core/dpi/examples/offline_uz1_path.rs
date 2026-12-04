@@ -634,8 +634,13 @@ fn run() -> Result<(), String> {
     if !selected.matches_domain("example.com") || rejected.matches_domain("example.com") {
         return Err("Снимки целей получились неожиданными".into());
     }
-    if safety::active_start_guard().is_ok() || safety::udp_target_verified() {
-        return Err("Защитные ограничения неожиданно отключены".into());
+    // Движок включён: guard больше не блокирует запуск. Офлайн-модель QUIC
+    // по-прежнему не считает принадлежность по UDP подтверждённой.
+    if safety::active_start_guard().is_err() {
+        return Err("Предохранитель неожиданно заблокировал запуск при наличии прав".into());
+    }
+    if safety::udp_target_verified() {
+        return Err("Офлайн-модель неожиданно подтвердила UDP-цель".into());
     }
     let packet =
         build_fake_udp(&IPV4_UDP, &[], CLIENT_INITIAL).map_err(|e| format!("fixture: {e:?}"))?;

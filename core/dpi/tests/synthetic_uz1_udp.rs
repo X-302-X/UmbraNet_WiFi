@@ -59,7 +59,7 @@ fn original_uz1_udp_candidate_matches_scapy_golden_packets() {
         assert_eq!(candidate.parts[11], Part::Original(before.clone()));
         assert_eq!(raw, before);
     }
-    assert!(safety::active_start_guard().is_err());
+    assert!(safety::active_start_guard().is_ok()); // движок включён
     assert!(!safety::udp_target_verified());
 }
 

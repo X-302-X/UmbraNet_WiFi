@@ -5,6 +5,7 @@ pub mod classifier;
 pub mod connections;
 pub mod desync;
 pub mod filter;
+pub mod lua;
 pub mod offline_action_queue;
 pub mod offline_quic_router;
 pub mod offline_quic_udp;

@@ -76,6 +76,7 @@ pub fn inspect(raw: &[u8], addr: &WinDivertAddress) -> Result<Check, Error> {
 /// При флаге IPv4=1 и неверных байтах драйвер может не исправить этот заголовок.
 /// Не подключать к живому активному пути до проверки внешнего pass-through.
 #[cfg(any(test, all(windows, target_arch = "x86_64")))]
+#[cfg_attr(all(windows, target_arch = "x86_64", not(test)), allow(dead_code))]
 pub(crate) fn pass_through_while_lso_unknown(raw: &[u8]) -> Vec<Vec<u8>> {
     vec![raw.to_vec()]
 }

@@ -219,7 +219,7 @@ fn bundled_original_uz1_is_listed_preserved_and_not_executable() {
     assert!(plan.check_known_limits().unwrap_err().contains("Uz1"));
     assert!(plan.make_offline_engine(None).is_err());
     assert!(plan.make_guarded_engine(None).is_err());
-    assert!(umbranet_dpi::safety::active_start_guard().is_err());
+    assert!(umbranet_dpi::safety::active_start_guard().is_ok()); // движок включён
     let _ = std::fs::remove_dir_all(dir);
 }
 

@@ -108,7 +108,7 @@ fn rfc_initial_ipv4_ipv6_yield_only_offline_candidate_and_frozen_snapshot() {
             Err(Error::Connection(ConnError::NotFound))
         );
     }
-    assert!(safety::active_start_guard().is_err());
+    assert!(safety::active_start_guard().is_ok()); // движок включён
     assert!(!safety::udp_target_verified());
 }
 #[test]
@@ -548,7 +548,7 @@ fn known_loss_and_new_session_never_reuse_old_handle() {
         adapter::candidate(&plan, &mut fresh, &new_handle, 2),
         Ok(Match::Domain(_))
     ));
-    assert!(safety::active_start_guard().is_err());
+    assert!(safety::active_start_guard().is_ok()); // движок включён
     assert!(!safety::udp_target_verified());
 }
 
@@ -698,7 +698,7 @@ fn router_interleaves_flows_without_external_handle_selection() {
     assert_eq!(r.candidate(&plan, &a, 5), Ok(Match::Unknown));
     assert_eq!(r.candidate(&plan, &b, 5), Ok(Match::Unknown));
     assert_eq!(r.candidate(&plan, &c, 5), Ok(Match::Unknown));
-    assert!(safety::active_start_guard().is_err());
+    assert!(safety::active_start_guard().is_ok()); // движок включён
     assert!(!safety::udp_target_verified());
 }
 
@@ -946,7 +946,7 @@ fn offline_uz1_pipeline_builds_candidate_for_selected_rfc_v1_v2_only() {
         let mut not_selected = model("other.example");
         assert_eq!(not_selected.observe(&raw, Direction::Outbound, 1), Ok(None));
     }
-    assert!(safety::active_start_guard().is_err());
+    assert!(safety::active_start_guard().is_ok()); // движок включён
     assert!(!safety::udp_target_verified());
 }
 
@@ -1227,7 +1227,7 @@ fn buffered_interleaving_preserves_each_flows_arrival_order_and_current_candidat
     assert_eq!(originals, [a1, a2, a3.clone()]);
     assert_eq!(current_candidate.parts[11], Part::Original(a3));
     assert_eq!(current_candidate.parts.len(), 12);
-    assert!(safety::active_start_guard().is_err());
+    assert!(safety::active_start_guard().is_ok()); // движок включён
     assert!(!safety::udp_target_verified());
 }
 
@@ -1560,7 +1560,7 @@ fn buffered_stop_before_start_and_after_completed_outcome() {
     // Уже возвращённые вызывающему копии не отзываются остановкой.
     assert_eq!(originals, [p.clone()]);
     assert_eq!(current_candidate.parts[11], Part::Original(p));
-    assert!(safety::active_start_guard().is_err());
+    assert!(safety::active_start_guard().is_ok()); // движок включён
     assert!(!safety::udp_target_verified());
 }
 
@@ -1959,7 +1959,7 @@ fn lifecycle_stop_waits_for_symbolic_inflight_and_discards_other_pending_buffer(
     let q = m.finish(work.ticket, MockResult::Applied).unwrap();
     assert_eq!((q.status, q.applied, q.discarded), (Status::Stopped, 1, 2));
     assert_eq!(m.begin(), Err(Error::Closed));
-    assert!(safety::active_start_guard().is_err());
+    assert!(safety::active_start_guard().is_ok()); // движок включён
     assert!(!safety::udp_target_verified());
 }
 
@@ -2295,7 +2295,7 @@ fn buffer_and_return_contract_hold_stop_then_acknowledge_one_synthetic_record() 
         Phase::Stopped
     );
     assert_eq!(ledger.begin_return(token), Err(Error::Closed));
-    assert!(safety::active_start_guard().is_err());
+    assert!(safety::active_start_guard().is_ok()); // движок включён
     assert!(!safety::udp_target_verified());
 }
 
@@ -2436,7 +2436,7 @@ fn accounted_pipeline_distinguishes_identical_buffered_packets_and_metadata() {
     }
     assert!(p.accounted());
     assert!(!safety::udp_target_verified());
-    assert!(safety::active_start_guard().is_err());
+    assert!(safety::active_start_guard().is_ok()); // движок включён
 }
 
 #[test]

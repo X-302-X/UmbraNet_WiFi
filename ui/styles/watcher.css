@@ -4,7 +4,7 @@
 .preset-control > label { display: block; font-weight: 600; margin-bottom: 7px; }
 .preset-hint { margin: 7px 0 0; }
 .watcher-layer { display: none; position: absolute; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; }
-.app[data-style="watcher"] { --cyan: #f06470; --pink: #dd3848; --muted: #b9a1a5; --faint: #876970; --text: #f2e7e9; --surface: #100609; }
+.app[data-style="watcher"] { --cyan: #f06470; --pink: #dd3848; --muted: #b9a1a5; --faint: #876970; --text: #f2e7e9; --surface: #100609; --strategy-surface: #100609; }
 html[data-surface="transparent"] .app[data-style="watcher"], html[data-surface="transparent"] .app[data-style="watcher"].no-glow { background: rgba(0, 0, 0, var(--background-opacity, 1)); }
 .app[data-style="watcher"] .watcher-layer { display: block; }
 /* The thumb follows the outline of the sidebar button; the track uses its fill. */
@@ -20,8 +20,15 @@ html[data-surface="transparent"] .app[data-style="watcher"], html[data-surface="
 .app[data-style="watcher"] :is(.card, .appearance-group, #routing .catalog-row) { background-color: color-mix(in srgb, #100407 calc(var(--panel-opacity, 1) * 100%), transparent); }
 .app[data-style="watcher"] #routing .task-panel { background: color-mix(in srgb, #100407 calc(var(--panel-opacity, 1) * 100%), transparent); }
 .app[data-style="watcher"] :is(.field, input[type="color"]) { background-color: color-mix(in srgb, #100407 calc(var(--field-opacity, 1) * 100%), transparent); }
-.app[data-style="watcher"] :is(.action:not(.action-start):not(.action-restart):not(.action-accent), .reset-button, .sidebar-toggle, .subtab, .picker-row) { background-color: color-mix(in srgb, #1c080b calc(var(--button-opacity, 1) * 100%), transparent); }
-.app[data-style="watcher"] :is(.subtab.active, .picker-row[aria-pressed="true"]) { background: color-mix(in srgb, color-mix(in srgb, var(--purple) 20%, #100407) calc(var(--button-opacity, 1) * 100%), transparent); }
+.app[data-style="watcher"] :is(.action:not(.action-start):not(.action-restart):not(.action-accent), .reset-button, .sidebar-toggle, .subtab) { background-color: color-mix(in srgb, #1c080b calc(var(--button-opacity, 1) * 100%), transparent); }
+/* Карточки стратегий подчиняются «Прозрачности панелей и карточек», а не кнопкам.
+   Эти правила идут после кнопочных и перекрывают их по специфичности. */
+.app[data-style="watcher"] :is(.strategy-row, .picker-row) { background-color: color-mix(in srgb, var(--strategy-surface) calc(var(--panel-opacity, 1) * 100%), transparent); }
+.app[data-style="watcher"] :is(.strategy-row[aria-selected="true"], .strategy-row[aria-pressed="true"], .picker-row[aria-selected="true"], .picker-row[aria-pressed="true"]) { background-color: color-mix(in srgb, var(--purple) 14%, transparent); }
+/* .picker-row[aria-pressed="true"] из этого правила убран: оно заливало выбранную
+   строку плотным фоном кнопок и перебивало подсветку выбора (та же ошибка, что
+   была с .picker-row в правиле кнопок в итерации 4). */
+.app[data-style="watcher"] :is(.subtab.active) { background: color-mix(in srgb, color-mix(in srgb, var(--purple) 20%, #100407) calc(var(--button-opacity, 1) * 100%), transparent); }
 .app[data-style="watcher"] #routing .catalog-group h4 { color: #d95b65; }
 .app[data-style="watcher"] #routing .catalog-group:nth-child(n) h4 { border-color: var(--border); }
 .app[data-style="watcher"] .dispatcher-handle::before { background: linear-gradient(90deg, var(--purple), #60121a, transparent); }
@@ -78,4 +85,39 @@ html[data-surface="transparent"] .app[data-style="watcher"], html[data-surface="
 @media (prefers-reduced-motion: reduce) {
   .watcher-scene, .watcher-eye-field { display: none !important; }
   .app[data-style="watcher"] .nav-item.selected::before, .app[data-style="watcher"] .nav-item:hover .nav-emoji, .app[data-style="watcher"] .mode-switch button:hover .mode-emoji { animation: none !important; }
+}
+
+/* ── Выбор стратегии в «Do you see me?» ────────────────────────────────────
+   То же, что в обычном оформлении, но полоска дышит красным — тот же приём,
+   что у выбранной вкладки бокового меню в этой теме. */
+.app[data-style="watcher"] :is(.strategy-row, .picker-list .picker-row) {
+  transition: background var(--ui-duration, .16s) ease, border-color var(--ui-duration, .16s) ease;
+}
+.app[data-style="watcher"] :is(.strategy-row, .picker-list .picker-row):not([aria-selected="true"]):not([aria-pressed="true"]):hover {
+  background: color-mix(in srgb, var(--purple) 10%, transparent);
+  border-color: color-mix(in srgb, var(--purple) 50%, transparent);
+}
+/* В «Do you see me?» своё правило наведения поднимало прозрачность до 0.1 —
+   выбранная строка под мышью становилась бледнее. Держим 0.14 и добавляем свечение. */
+.app[data-style="watcher"] :is(.strategy-row, .picker-row)[aria-selected="true"]:hover,
+.app[data-style="watcher"] :is(.strategy-row, .picker-row)[aria-pressed="true"]:hover {
+  background-color: color-mix(in srgb, var(--purple) 14%, transparent);
+  border-color: var(--purple);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--purple) 30%, transparent);
+}
+.app[data-style="watcher"] :is(.strategy-row, .picker-list .picker-row)[aria-selected="true"]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 50%;
+  translate: 0 -50%;
+  height: 22px;
+  width: 3px;
+  border-radius: 3px;
+  background: var(--purple);
+  animation: watcher-breathe 4.8s ease-in-out infinite;
+}
+.app[data-style="watcher"] :is(.strategy-row, .picker-list .picker-row)[aria-selected="true"] strong {
+  color: var(--text);
+  transition: color var(--ui-duration, .16s) ease;
 }

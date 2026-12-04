@@ -57,6 +57,19 @@ pub enum StrategyFooling {
     BadSum,
     BadSeq(i32),
     Md5Sig,
+    /// Использование Lua-блоба для десинхронизации (как в zapret2).
+    /// blob: имя файла в папке `lua/` (без .lua)
+    /// args: аргументы для --lua-desync (порядок: блоб, функции, фулинг, повторения, payload)
+    /// fooling: дополнительные методы фулинга (если не указаны в args)
+    /// repeats: количество повторений (если не указано в args)
+    /// payload: кастомный payload (если не указан в args)
+    LuaDesync {
+        blob: String,
+        args: Vec<String>,
+        fooling: Vec<StrategyFooling>,
+        repeats: u8,
+        payload: Vec<u8>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,6 +100,15 @@ pub enum Action {
         repeats: u8,
         #[serde(default)]
         fooling: Vec<StrategyFooling>,
+    },
+    /// Динамическая десинхронизация через Lua-движок (как в zapret2).
+    /// Позволяет использовать blobs.lua и кастомные скрипты.
+    LuaDesync {
+        blob: String,
+        args: Vec<String>,
+        fooling: Vec<StrategyFooling>,
+        repeats: u8,
+        payload: Vec<u8>,
     },
 }
 
@@ -201,6 +223,11 @@ impl Strategy {
                             StrategyFooling::BadSum => Fooling::BadSum,
                             StrategyFooling::BadSeq(d) => Fooling::BadSeq(d),
                             StrategyFooling::Md5Sig => Fooling::Md5Sig,
+                            StrategyFooling::LuaDesync { .. } => {
+                                // LuaDesync обрабатывается отдельно в движке (engine.rs)
+                                // Здесь оставляем базовый план для совместимости
+                                Fooling::Ttl(1) // заглушка для плана, реальный вызов в engine
+                            }
                         };
                         plan.fooling.push(mapped);
                     }
@@ -220,6 +247,12 @@ impl Strategy {
                     plan.tls_record_split = Some(*offset);
                 }
                 Action::UdpFake { .. } => {}
+                Action::LuaDesync { .. } => {
+                    // LuaDesync обрабатывается в engine.rs напрямую
+                    plan.fake = true;
+                    plan.fake_repeats = 1;
+                    plan.fooling.push(Fooling::Ttl(1)); // заглушка
+                }
             }
         }
         Ok(plan)
@@ -239,9 +272,15 @@ impl Strategy {
                         StrategyFooling::BadSum => Some(Fooling::BadSum),
                         // BadSeq/Md5Sig имеют смысл только для TCP.
                         StrategyFooling::BadSeq(_) | StrategyFooling::Md5Sig => None,
+                        // LuaDesync описывается отдельным действием Action::LuaDesync.
+                        StrategyFooling::LuaDesync { .. } => None,
                     })
                     .collect();
                 result = Some(((*repeats).max(1), mapped));
+            }
+            // UDP-путь для Lua-десинхронизации (zapret2, PR #18202).
+            if let Action::LuaDesync { repeats, .. } = action {
+                result = Some(((*repeats).max(1), vec![Fooling::Ttl(1)]));
             }
         }
         result
