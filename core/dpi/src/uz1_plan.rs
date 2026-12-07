@@ -272,6 +272,96 @@ impl Uz1Plan {
     }
 
     /// Возвращает все совпадения, ничего не решая о приоритете e1-spike.
+    /// Имя файла образца для перекрытия сегментов.
+    fn asset_file(asset: Asset) -> &'static str {
+        match asset {
+            Asset::GoogleTls => "tls_clienthello_www_google_com.bin",
+            Asset::MaxTls => "tls_clienthello_max_ru.bin",
+            Asset::Stun => "stun.bin",
+            Asset::GoogleQuic => "quic_initial_www_google_com.bin",
+        }
+    }
+
+    /// Собирает живой `DesyncPlan` для TCP-секции на этом порту.
+    ///
+    /// Секции Uz1 описывают, что делать с конкретным портом; движок раньше
+    /// умел только разбирать их для офлайн-модели. Здесь тот же разбор
+    /// превращается в план, который применяется в живом цикле.
+    ///
+    /// Возвращает `None`, если для порта нет секции с TCP-действиями.
+    pub fn tcp_desync_plan(&self, port: u16) -> Option<crate::traffic::desync::DesyncPlan> {
+        use crate::traffic::desync::{DesyncPlan, SplitPos};
+
+        let idx = self
+            .sections
+            .iter()
+            .enumerate()
+            .find(|(_, s)| {
+                s.protocol == Protocol::Tcp
+                    && s.ports.contains(&port)
+                    && (s.fake || s.multisplit || s.split_pos.is_some() || s.seq_overlap.is_some())
+            })
+            .map(|(i, _)| i)?;
+        let section = &self.sections[idx];
+
+        let mut plan = DesyncPlan {
+            splits: Vec::new(),
+            disorder: false,
+            fake: false,
+            fake_repeats: 1,
+            fooling: Vec::new(),
+            fake_payload: Vec::new(),
+            tls_record_split: None,
+            seq_overlap: section.seq_overlap,
+            overlap_pattern: section
+                .overlap_pattern
+                .map(|a| crate::traffic::desync::load_overlap_pattern(Self::asset_file(a)))
+                .unwrap_or_default(),
+            // --ip-id=zero: у всех сегментов одного потока одинаковый IP ID.
+            ip_id_zero: section.ip_id_zero,
+            fake_each_part: false,
+        };
+
+        // Позиция разреза: в Uz1 это split-pos. Без неё multisplit режет середину.
+        if section.multisplit || section.split_pos.is_some() {
+            plan.splits.push(match section.split_pos {
+                Some(pos) => SplitPos::Offset(pos),
+                None => SplitPos::Mid,
+            });
+        }
+
+        if section.fake {
+            plan.fake = true;
+            plan.fake_repeats = section.repeats.max(1);
+            // --dpi-desync-fooling=ts => подделка TTL. Без неё fake не отличить
+            // от настоящего пакета: сервер бы ответил на него.
+            if section.fooling_ts {
+                plan.fooling.push(crate::traffic::desync::Fooling::Ttl(1));
+            }
+            // Payload подделки: первый доступный fake-tls / fake-http.
+            let asset = section
+                .fake_tls
+                .first()
+                .copied()
+                .or_else(|| section.fake_http.first().copied());
+            if let Some(asset) = asset {
+                plan.fake_payload =
+                    crate::traffic::desync::load_overlap_pattern(Self::asset_file(asset));
+            }
+        }
+
+        Some(plan)
+    }
+
+    /// True, если для этого TCP-порта у профиля есть живое действие.
+    pub fn has_tcp_actions(&self, port: u16) -> bool {
+        self.sections.iter().any(|s| {
+            s.protocol == Protocol::Tcp
+                && s.ports.contains(&port)
+                && (s.fake || s.multisplit || s.split_pos.is_some() || s.seq_overlap.is_some())
+        })
+    }
+
     pub fn matching_sections(&self, protocol: Protocol, port: u16) -> Vec<usize> {
         self.sections
             .iter()

@@ -10,6 +10,8 @@
   --pink: #f259b0;
   --border: #302b46;
   --surface: #12121e;
+  /* Фон карточек стратегий: в красной теме переопределяется на тёмно-красный. */
+  --strategy-surface: #12121e;
   --bg: #06060c;
 }
 * {
@@ -166,7 +168,7 @@ nav {
 .page {
   height: 100%;
   overflow: auto;
-  scrollbar-color: #554c70 transparent;
+  scrollbar-color: var(--border) transparent;
   scrollbar-width: thin;
   animation: appear 0.18s ease-out;
 }
@@ -364,7 +366,7 @@ nav {
 .service-list {
   overflow: auto;
   min-height: 0;
-  scrollbar-color: #554c70 transparent;
+  scrollbar-color: var(--border) transparent;
   scrollbar-width: thin;
   display: flex;
   flex-direction: column;
@@ -386,8 +388,8 @@ nav {
   flex: none;
   display: grid;
   place-items: center;
-  border: 1px solid var(--accent);
-  color: var(--accent);
+  border: 1px solid var(--purple);
+  color: var(--purple);
   border-radius: 12px;
   background: #292a3c;
   font-size: calc(16px * var(--font-scale, 1));

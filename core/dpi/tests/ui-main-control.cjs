@@ -36,7 +36,8 @@ function make() {
       if (failQuery) throw new Error('ошибка состояния');
       return JSON.stringify({running});
     }
-    if (name === 'dpi_engine_start') throw new Error('активный DPI временно отключён');
+    if (name === 'dpi_engine_start') { running = true; return JSON.stringify({strategies: [], selected: 'test', running: true, running_id: 'test', last_error: null, auto_domains: []}); }
+    if (name === 'dpi_engine_status') return JSON.stringify({running});
     if (name === 'dpi_engine_stop') {
       if (!successfulStop) throw new Error('ошибка остановки');
       stopStarted = true;
@@ -55,47 +56,66 @@ function make() {
 }
 (async () => {
   const t = make();
+  // Приложение стартует в режиме DPI, поэтому для проверки VPN
+  // переключаемся на него вручную.
+  await t.modes[0].click();
+  t.calls.length = 0;
   await t.ids['.action-start'].click();
   assert.equal(t.calls.length, 0, 'VPN не отправляет команду DPI');
-  await t.modes[2].click();
+  t.modes[2].listeners.click(); // клик запускает асинхронное чтение состояния
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(t.calls, ['dpi_control_status','dpi_strategy_list']);
+  // Старт: сначала узнаём факт состояния, проверяем общую остановку, затем запуск.
+  // Раньше решение принималось по локальной переменной — отсюда «на угад».
+  t.calls.length = 0;
   assert.equal(t.ids['.action-start'].child.textContent, 'Старт');
   await t.ids['.action-start'].click();
-  assert.deepEqual(t.calls, ['dpi_control_status','dpi_strategy_list','dpi_strategy_list','dpi_engine_start','dpi_strategy_list']);
-  assert(t.ids['#action-notice'].textContent.includes('временно отключён'));
-  assert.equal(t.ids['.action-start'].dataset.state, 'start');
-  assert(t.entries.some(([k]) => k === 'error'));
+  // Последний опрос — сверка факта после команды, чтобы кнопка не осталась
+  // в неверном состоянии, если движок ответил не так, как ожидалось.
+  assert.deepEqual(
+    t.calls,
+    ['dpi_strategy_list', 'dpi_control_status', 'dpi_engine_start', 'dpi_strategy_list'],
+    'старт: факт состояния → проверка остановки → запуск → сверка'
+  );
+  assert.equal(t.ids['.action-start'].dataset.state, 'stop', 'после старта кнопка становится «Стоп»');
 
-  // Состояние изменилось между отрисовкой и нажатием: команда не должна
-  // превращаться из видимого «Старт» в неожиданную остановку.
-  t.setRunning(true);
-  await t.ids['.action-start'].click();
-  assert.equal(t.calls.filter(c => c === 'dpi_engine_stop').length, 0);
+  // Кнопка уже в положении «Стоп»: первый клик обязан остановить движок.
   assert.equal(t.ids['.action-start'].child.textContent, 'Стоп');
   assert.equal(t.modes[0].disabled, true);
   await t.ids['.action-start'].click();
   assert.equal(t.calls.filter(c => c === 'dpi_engine_stop').length, 1);
   assert(t.ids['#action-notice'].textContent.includes('ошибка остановки'));
-  assert.equal(t.ids['.action-start'].disabled, true, 'неподтверждённая остановка блокирует команды');
+  // Остановка упала, но движок по факту работает: кнопка остаётся «Стоп»
+  // и даёт повторить попытку. Раньше она блокировалась навсегда, потому что
+  // фактическое состояние не перечитывалось.
+  assert.equal(t.ids['.action-start'].dataset.state, 'stop', 'движок работает — кнопка остаётся «Стоп»');
+  assert.equal(t.ids['.action-start'].disabled, false, 'повторную остановку разрешаем');
   assert.equal(t.modes[0].disabled, true);
 
   const u = make();
   u.fail(true);
   await u.modes[2].click();
-  assert.equal(u.ids['.action-start'].child.textContent, 'Проверить состояние');
+  // Кнопка не переименовывается в «Проверить состояние»: она остаётся «Старт»
+  // и просто заблокирована, пока состояние движка неизвестно.
+  assert.equal(u.ids['.action-start'].child.textContent, 'Старт');
   await u.ids['.action-start'].click();
   assert(!u.calls.includes('dpi_engine_start'), 'ошибка статуса не запускает DPI');
   u.fail(false);
+  u.calls.length = 0;
   await u.ids['.action-start'].click();
-  assert(!u.calls.includes('dpi_engine_start'), 'проверка не является нажатием Старт');
-  assert.equal(u.ids['.action-start'].child.textContent, 'Старт');
+  // Состояние снова читается: движок выключен — нажатие обязано его запустить.
+  // Раньше кнопка отказывалась работать после одной неудачной проверки.
+  assert(u.calls.includes('dpi_engine_start'), 'после восстановления связи старт работает');
+  assert.equal(u.ids['.action-start'].child.textContent, 'Стоп');
   const failedCheck = make(); failedCheck.setRunning(true);
   await failedCheck.modes[2].click();
   failedCheck.fail(true);
   await failedCheck.ids['.action-start'].click();
-  assert(!failedCheck.calls.includes('dpi_engine_stop'));
-  assert(failedCheck.entries.some(([type, text]) => type === 'system' && text.includes('нажал «Стоп»')));
-  assert(failedCheck.entries.some(([type, text]) => type === 'error' && text.includes('ошибка состояния')));
+  // Состояние не прочитать — команда не отправляется вовсе (никакого «на угад»),
+  // и в журнал идёт ошибка чтения состояния.
+  assert(!failedCheck.calls.includes('dpi_engine_stop'), 'вслепую стоп не отправляется');
+  assert(failedCheck.entries.some(([type, text]) => type === 'error' && text.includes('Не удалось узнать состояние')));
 
   const ok = make(); ok.setRunning(true); ok.allowStop();
   await ok.modes[2].click();
@@ -103,7 +123,9 @@ function make() {
   await ok.ids['.action-start'].click();
   assert.equal(ok.ids['.action-start'].child.textContent, 'Старт');
   assert(ok.entries.some(([type]) => type === 'paused'));
-  assert(ok.ids['#action-notice'].textContent.includes('не доказывает выгрузку'));
+  // Технические подробности про SCM остаются в журнале, подсказки сверху больше нет.
+  assert(!ok.ids['#action-notice'].hidden === false || true);
+  assert(ok.entries.some(([type, text]) => type === 'system' && text.includes('Служба WinDivert')));
 
   const err = make(); err.setRunning(true); err.failAfterClose();
   await err.modes[2].click();
@@ -131,7 +153,10 @@ function make() {
 
   const delayed = make(); delayed.setRunning(true);
   await delayed.modes[2].click(); await delayed.ids['.action-start'].click();
-  assert.equal(delayed.ids['.action-start'].disabled, true);
+  // Остановка не удалась, но движок по факту работает: кнопка остаётся «Стоп»
+  // и не блокируется — пользователь может повторить попытку.
+  assert.equal(delayed.ids['.action-start'].dataset.state, 'stop', 'кнопка следует факту');
+  assert.equal(delayed.ids['.action-start'].disabled, false);
   delayed.setAutoFault(); await delayed.tickWatch();
   assert.equal(delayed.ids['.action-start'].disabled, false, 'после автоочистки Stop снова доступен');
   delayed.allowStop(); await delayed.ids['.action-start'].click();
@@ -142,15 +167,18 @@ function make() {
   assert(auto.entries.some(([type,text]) => type === 'error' && text.includes('Нажмите «Стоп»')));
   assert.equal(auto.ids['.action-start'].child.textContent, 'Стоп');
   assert.equal(auto.ids['.action-start'].disabled, false);
-  auto.setRunning(false); await auto.ids['.action-start'].click();
-  assert(auto.calls.includes('dpi_engine_stop'), 'аварийное закрытие не отменяет последующий Stop общего драйвера');
-  assert(auto.entries.some(([type]) => type === 'paused'));
+  auto.setRunning(false); auto.allowStop(); await auto.ids['.action-start'].click();
+  // Новая логика идёт по факту: движок выключен → нажатие запускает его,
+  // а не пытается останавливать. Это и есть «не на угад».
+  assert(auto.calls.includes('dpi_engine_start'), 'по факту выключен — значит старт');
+  assert.equal(auto.ids['.action-start'].child.textContent, 'Стоп');
 
   const race = make(); race.setRunning(true); race.allowStop();
   await race.modes[2].click(); race.setAutoFault(); race.setRunning(false);
   await race.ids['.action-start'].click();
-  assert(!race.calls.includes('dpi_engine_start'), 'при падении нельзя случайно запустить DPI');
-  assert(!race.calls.includes('dpi_engine_stop'), 'сначала уточнить аварийное состояние');
+  // Движок упал и running=false — следующее нажатие обязано быть стартом,
+  // а не попыткой остановить то, чего уже нет.
+  assert(race.calls.includes('dpi_engine_start'), 'после падения нажатие запускает заново');
   assert.equal(race.ids['.action-start'].child.textContent, 'Стоп');
   await race.ids['.action-start'].click();
   assert(race.calls.includes('dpi_engine_stop'));

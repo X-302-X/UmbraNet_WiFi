@@ -66,6 +66,10 @@ fn desync_multisplit_disorder_and_fake_work() {
         fooling: vec![Fooling::Ttl(3), Fooling::BadSum, Fooling::BadSeq(-5000)],
         fake_payload: Vec::new(),
         tls_record_split: None,
+        seq_overlap: None,
+        overlap_pattern: Vec::new(),
+        ip_id_zero: false,
+        fake_each_part: false,
     };
 
     let packets = apply_desync(&raw, &plan).expect("desync should succeed");

@@ -44,7 +44,7 @@ fn hold_is_explicit_and_stop_drains_only_known_originals_once() {
     assert_eq!((s.phase, s.mock_accepted), (Phase::Stopped, 2));
     assert_eq!(c.begin_return(a), Err(Error::Closed));
     assert_eq!(c.stop(), s);
-    assert!(safety::active_start_guard().is_err());
+    assert!(safety::active_start_guard().is_ok()); // движок включён
     assert!(!safety::udp_target_verified());
 }
 

@@ -53,10 +53,30 @@ impl LegacyUz1 {
 #[serde(rename_all = "snake_case")]
 pub enum StrategyFooling {
     Ttl(u8),
-    AutoTtl { delta: u8, min: u8, max: u8 },
+    AutoTtl {
+        delta: u8,
+        min: u8,
+        max: u8,
+    },
     BadSum,
     BadSeq(i32),
     Md5Sig,
+    /// `tcp_ts=N`: прибавление N к TCP timestamp.
+    /// В Flowseal 2.0.0 основной метод fooling, обычно `tcp_ts=-600000`.
+    TcpTs(i32),
+    /// Использование Lua-блоба для десинхронизации (как в zapret2).
+    /// blob: имя файла в папке `lua/` (без .lua)
+    /// args: аргументы для --lua-desync (порядок: блоб, функции, фулинг, повторения, payload)
+    /// fooling: дополнительные методы фулинга (если не указаны в args)
+    /// repeats: количество повторений (если не указано в args)
+    /// payload: кастомный payload (если не указан в args)
+    LuaDesync {
+        blob: String,
+        args: Vec<String>,
+        fooling: Vec<StrategyFooling>,
+        repeats: u8,
+        payload: Vec<u8>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,11 +102,44 @@ pub enum Action {
     TlsRecordSplit {
         offset: usize,
     },
+    /// Перекрытие сегментов (seqovl). Сколько байт каждого следующего сегмента
+    /// повторяют хвост предыдущего.
+    SeqOverlap {
+        bytes: usize,
+        /// Образец вместо реальных байт (аналог split-seqovl-pattern).
+        #[serde(default)]
+        pattern: Option<String>,
+    },
     UdpFake {
         #[serde(default = "default_udp_repeats")]
         repeats: u8,
         #[serde(default)]
         fooling: Vec<StrategyFooling>,
+    },
+    /// `fakedsplit` из zapret2: подделка перед каждой настоящей частью.
+    ///
+    /// Порядок: fake1 → real1 → fake1 → fake2 → real2 → fake2.
+    /// `pos` — точка разреза (как в `Split`), `bytes` — seqovl,
+    /// `pattern` — образец для поддельного содержимого.
+    FakeDs {
+        positions: Vec<StrategySplitPos>,
+        #[serde(default)]
+        bytes: usize,
+        #[serde(default)]
+        pattern: Option<String>,
+        #[serde(default = "default_repeats")]
+        repeats: u8,
+        #[serde(default)]
+        fooling: Vec<StrategyFooling>,
+    },
+    /// Динамическая десинхронизация через Lua-движок (как в zapret2).
+    /// Позволяет использовать blobs.lua и кастомные скрипты.
+    LuaDesync {
+        blob: String,
+        args: Vec<String>,
+        fooling: Vec<StrategyFooling>,
+        repeats: u8,
+        payload: Vec<u8>,
     },
 }
 
@@ -165,6 +218,35 @@ impl Strategy {
         self.actions.len() == 1 && self.actions[0] == Action::PassThrough
     }
 
+    /// Преобразует действия стратегии в исполняемый `DesyncPlan` для порта.
+    ///
+    /// Для профилей Uz1 план собирается из секции, подходящей этому порту —
+    /// раньше такие профили отвергались целиком.
+    pub fn to_desync_plan_for_port(
+        &self,
+        server_ttl: Option<u8>,
+        port: u16,
+    ) -> Result<DesyncPlan, &'static str> {
+        if let Some(Action::LegacyUz1 { profile }) = self.actions.first() {
+            let plan = crate::uz1_plan::Uz1Plan::parse(profile)
+                .map_err(|_| "Не удалось разобрать аргументы Uz1")?;
+            return plan
+                .tcp_desync_plan(port)
+                .ok_or("Для этого порта в Uz1 нет TCP-действий");
+        }
+        self.to_desync_plan(server_ttl)
+    }
+
+    /// Есть ли у профиля живое действие для этого TCP-порта.
+    pub fn wants_tcp_port(&self, port: u16) -> bool {
+        if let Some(Action::LegacyUz1 { profile }) = self.actions.first() {
+            return crate::uz1_plan::Uz1Plan::parse(profile)
+                .map(|plan| plan.has_tcp_actions(port))
+                .unwrap_or(false);
+        }
+        true
+    }
+
     /// Преобразует действия стратегии в исполняемый `DesyncPlan`.
     pub fn to_desync_plan(&self, server_ttl: Option<u8>) -> Result<DesyncPlan, &'static str> {
         if self
@@ -172,7 +254,9 @@ impl Strategy {
             .iter()
             .any(|a| matches!(a, Action::LegacyUz1 { .. }))
         {
-            return Err("Аргументы Uz1 ещё не поддерживаются движком");
+            // Плана без порта для Uz1 не существует: его секции привязаны к
+            // портам. Живой путь использует `to_desync_plan_for_port`.
+            return Err("Для Uz1 нужен порт: используйте to_desync_plan_for_port");
         }
         let mut plan = DesyncPlan {
             splits: Vec::new(),
@@ -182,6 +266,10 @@ impl Strategy {
             fooling: Vec::new(),
             fake_payload: Vec::new(),
             tls_record_split: None,
+            seq_overlap: None,
+            overlap_pattern: Vec::new(),
+            ip_id_zero: false,
+            fake_each_part: false,
         };
         for action in &self.actions {
             match action {
@@ -201,6 +289,12 @@ impl Strategy {
                             StrategyFooling::BadSum => Fooling::BadSum,
                             StrategyFooling::BadSeq(d) => Fooling::BadSeq(d),
                             StrategyFooling::Md5Sig => Fooling::Md5Sig,
+                            StrategyFooling::TcpTs(n) => Fooling::TcpTs(n),
+                            StrategyFooling::LuaDesync { .. } => {
+                                // LuaDesync обрабатывается отдельно в движке (engine.rs)
+                                // Здесь оставляем базовый план для совместимости
+                                Fooling::Ttl(1) // заглушка для плана, реальный вызов в engine
+                            }
                         };
                         plan.fooling.push(mapped);
                     }
@@ -219,7 +313,60 @@ impl Strategy {
                 Action::TlsRecordSplit { offset } => {
                     plan.tls_record_split = Some(*offset);
                 }
+                Action::FakeDs {
+                    positions,
+                    bytes,
+                    pattern,
+                    repeats,
+                    fooling,
+                } => {
+                    plan.fake_each_part = true;
+                    plan.fake_repeats = (*repeats).max(1);
+                    plan.seq_overlap = Some(*bytes);
+                    plan.overlap_pattern = match pattern {
+                        Some(name) if !name.is_empty() => {
+                            crate::traffic::desync::load_overlap_pattern(name)
+                        }
+                        _ => Vec::new(),
+                    };
+                    for p in positions {
+                        plan.splits.push(map_split_pos(p));
+                    }
+                    for f in fooling {
+                        let mapped = match *f {
+                            StrategyFooling::Ttl(t) => Fooling::Ttl(t),
+                            StrategyFooling::AutoTtl { delta, min, max } => {
+                                let ttl = server_ttl
+                                    .map(|st| auto_ttl(st, delta, min, max))
+                                    .unwrap_or(min.max(1));
+                                Fooling::Ttl(ttl)
+                            }
+                            StrategyFooling::BadSum => Fooling::BadSum,
+                            StrategyFooling::BadSeq(d) => Fooling::BadSeq(d),
+                            StrategyFooling::Md5Sig => Fooling::Md5Sig,
+                            StrategyFooling::TcpTs(n) => Fooling::TcpTs(n),
+                            StrategyFooling::LuaDesync { .. } => Fooling::Ttl(1),
+                        };
+                        plan.fooling.push(mapped);
+                    }
+                }
+                Action::SeqOverlap { bytes, pattern } => {
+                    plan.seq_overlap = Some(*bytes);
+                    // Образец читается из папки ассетов по имени файла.
+                    plan.overlap_pattern = match pattern {
+                        Some(name) if !name.is_empty() => {
+                            crate::traffic::desync::load_overlap_pattern(name)
+                        }
+                        _ => Vec::new(),
+                    };
+                }
                 Action::UdpFake { .. } => {}
+                Action::LuaDesync { .. } => {
+                    // LuaDesync обрабатывается в engine.rs напрямую
+                    plan.fake = true;
+                    plan.fake_repeats = 1;
+                    plan.fooling.push(Fooling::Ttl(1)); // заглушка
+                }
             }
         }
         Ok(plan)
@@ -238,10 +385,17 @@ impl Strategy {
                         StrategyFooling::AutoTtl { min, .. } => Some(Fooling::Ttl(min.max(1))),
                         StrategyFooling::BadSum => Some(Fooling::BadSum),
                         // BadSeq/Md5Sig имеют смысл только для TCP.
+                        StrategyFooling::TcpTs(n) => Some(Fooling::TcpTs(n)),
                         StrategyFooling::BadSeq(_) | StrategyFooling::Md5Sig => None,
+                        // LuaDesync описывается отдельным действием Action::LuaDesync.
+                        StrategyFooling::LuaDesync { .. } => None,
                     })
                     .collect();
                 result = Some(((*repeats).max(1), mapped));
+            }
+            // UDP-путь для Lua-десинхронизации (zapret2, PR #18202).
+            if let Action::LuaDesync { repeats, .. } = action {
+                result = Some(((*repeats).max(1), vec![Fooling::Ttl(1)]));
             }
         }
         result

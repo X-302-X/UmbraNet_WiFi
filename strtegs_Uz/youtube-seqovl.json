@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "id": "youtube-seqovl",
+  "name": "YouTube (multisplit + seqovl + disorder + fake)",
+  "actions": [
+    {
+      "fake": {
+        "repeats": 2,
+        "fooling": [{ "auto_ttl": { "delta": 2, "min": 1, "max": 12 } }, "bad_sum"]
+      }
+    },
+    { "seq_overlap": { "bytes": 681 } },
+    { "disorder": { "positions": ["sld", { "offset": 2 }] } },
+    { "udp_fake": { "repeats": 6, "fooling": [{ "ttl": 3 }, "bad_sum"] } }
+  ]
+}

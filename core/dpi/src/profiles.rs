@@ -80,7 +80,9 @@ impl Profiles {
                 id: p.strategy.id.clone(),
                 name: p.strategy.name.clone(),
                 file: p.file.clone(),
-                implementation_pending: p.strategy.is_legacy_uz1(),
+                // Uz1 исполняется живым циклом (секции конвертируются по порту),
+                // поэтому «подключение не завершено» больше не показываем.
+                implementation_pending: false,
             })
             .collect()
     }

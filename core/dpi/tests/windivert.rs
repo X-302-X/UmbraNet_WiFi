@@ -1,16 +1,19 @@
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[test]
-fn active_open_is_blocked_before_filter_or_library_access() {
-    use std::{io::ErrorKind, path::Path};
+fn active_open_reports_its_own_error_instead_of_a_blocking_guard() {
     use umbranet_dpi::capture::windivert::DivertChannel;
 
-    // Обе ошибки сработали бы позже guard: NUL в фильтре и отсутствующая DLL.
-    let error = match DivertChannel::open(Path::new("missing/WinDivert.dll"), "bad\0filter") {
-        Ok(_) => panic!("активное открытие должно быть заблокировано"),
-        Err(error) => error,
-    };
-    assert_eq!(error.kind(), ErrorKind::PermissionDenied);
-    assert!(error.to_string().contains("временно отключён"));
+    // Предохранитель больше не блокирует запуск: открытие доходит до проверки
+    // фильтра и DLL и падает с осмысленной ошибкой, а не «временно отключён».
+    let error =
+        match DivertChannel::open(std::path::Path::new("missing/WinDivert.dll"), "bad\0filter") {
+            Ok(_) => panic!("открытие с несуществующей DLL не должно удаваться"),
+            Err(error) => error,
+        };
+    assert!(
+        !error.to_string().contains("временно отключён"),
+        "guard не должен блокировать: {error}"
+    );
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]

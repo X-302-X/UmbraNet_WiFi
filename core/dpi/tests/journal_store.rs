@@ -1,18 +1,23 @@
 use std::{
     fs,
     path::PathBuf,
-    time::{SystemTime, UNIX_EPOCH},
+    sync::atomic::{AtomicU64, Ordering},
 };
 use umbranet_dpi::journal_store::JournalStore;
+
+/// Уникальный номер каталога на процесс.
+///
+/// Имя из `pid` + наносекунд на Windows не годится: часы там идут шагом
+/// около 15 мс, тесты выполняются параллельно, и два потока получали одно
+/// и то же имя. `create_dir` падал с кодом 183 (файл уже существует).
+/// Счётчик от времени не зависит и не повторяется.
+static NEXT: AtomicU64 = AtomicU64::new(0);
 
 fn temp() -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "umbra-journal-test-{}-{}",
         std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
+        NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     fs::create_dir(&dir).unwrap();
     dir

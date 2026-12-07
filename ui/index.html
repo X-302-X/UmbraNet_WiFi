@@ -52,9 +52,9 @@
   <main class="main">
     <div class="shell-topbar">
       <div class="mode-switch" role="group" aria-label="Режим маршрутизации">
-        <button type="button" data-mode="vpn" aria-pressed="true"><span class="mode-emoji" aria-hidden="true">⚙️</span><span>VPN</span></button>
+        <button type="button" data-mode="vpn" aria-pressed="false"><span class="mode-emoji" aria-hidden="true">⚙️</span><span>VPN</span></button>
         <button type="button" data-mode="combo" aria-pressed="false"><span class="mode-emoji" aria-hidden="true">⚡</span><span>Combo</span></button>
-        <button type="button" data-mode="dpi" aria-pressed="false"><span class="mode-emoji" aria-hidden="true">🛡️</span><span>DPI</span></button>
+        <button type="button" data-mode="dpi" aria-pressed="true"><span class="mode-emoji" aria-hidden="true">🛡️</span><span>DPI</span></button>
       </div>
       <div class="topbar-actions">
         <button class="action action-restart" type="button" aria-label="Перезапуск">↻ <span>Перезапуск</span></button>
@@ -96,9 +96,8 @@
           </div>
           <div class="route-picker" id="route-dpi" hidden>
             <h3>✦ Стратегия DPI</h3>
-            <button class="picker-row" type="button" data-preview-picker="dpi" aria-pressed="false"><strong>Uz1</strong><small>Пример · стратегия не подключена</small></button>
-            <p class="hint">Чтение стратегий из папки пока не подключено.</p>
-            <button class="action" type="button" data-open="ai">Открыть AI-стратегии →</button>
+            <div id="main-strategy-list" class="picker-list" role="listbox" aria-label="Стратегии из библиотеки"><p class="hint">Чтение стратегий…</p></div>
+            <p id="main-strategy-status" class="hint" role="status" aria-live="polite" hidden></p>
           </div>
         </aside>
       </div>
@@ -120,15 +119,15 @@
     </section>
     <section class="page" id="ai" aria-labelledby="ai-title" hidden>
       <div class="page-title"><div><p class="eyebrow">UMBRA / СТРАТЕГИИ</p><h1 id="ai-title">AI-стратегии</h1><p class="subtitle">Библиотека Uz-профилей для DPI / Combo</p></div><span class="badge">КАРКАС</span></div>
-      <div class="stats-grid compact-stats"><div class="stat card"><span>Всего</span><strong>—</strong></div><div class="stat card"><span>Заполнено</span><strong>—</strong></div><div class="stat card"><span>Активная</span><strong>—</strong></div></div>
+      <div class="stats-grid compact-stats"><div class="stat card"><span>Всего</span><strong id="stat-total">—</strong></div><div class="stat card"><span>Заполнено</span><strong id="stat-filled">—</strong></div><div class="stat card"><span>Активная</span><strong id="stat-active">—</strong></div></div>
       <div class="panel card spaced"><h3>⚡ Генератор и управление</h3><p class="hint">Стратегии будут храниться в папке strtegs_Uz. Генерация и проверка пока не реализованы.</p><div class="button-row"><button class="action action-accent" type="button" disabled>Сгенерировать Uz</button><button class="action" type="button" disabled>Проверить все Uz</button><button class="action" type="button" disabled>Удалить выбранную</button><button class="action" type="button" disabled>Скопировать путь</button></div></div>
-      <div class="panel card spaced"><div class="panel-head"><h3>Библиотека Uz</h3><span id="strategy-count" class="panel-note">Выбрано: —</span></div><div id="strategy-list" class="strategy-list" role="listbox" aria-label="Стратегии"><div class="empty-box tall">Чтение стратегий…</div></div><p id="strategy-message" class="hint" role="status" aria-live="polite" hidden></p><div class="button-row"><span id="engine-state" class="panel-note" role="status" aria-live="polite">Движок выключен</span></div><div class="panel-head"><h3>autohostlist</h3><span id="auto-count" class="panel-note">0 доменов</span></div><p class="hint">Экспериментальный список: RST сам по себе не доказывает блокировку. Список не расширяет выбранные цели DPI; активный движок пока отключён.</p><div id="auto-list" class="strategy-list auto-list"></div><div class="button-row"><button id="auto-clear" class="action" type="button" disabled>Очистить список</button></div></div>
+      <div class="panel card spaced" id="ai-library"><div class="panel-head"><h3>Библиотека Uz</h3><span id="strategy-count" class="panel-note">Выбрано: —</span></div><div id="strategy-list" class="strategy-list" role="listbox" aria-label="Стратегии"><div class="empty-box tall">Чтение стратегий…</div></div><p id="strategy-message" class="hint" role="status" aria-live="polite" hidden></p><div class="button-row"><span id="engine-state" class="panel-note" role="status" aria-live="polite">Движок выключен</span></div></div>
     </section>
     <section class="page" id="logs" aria-label="Логи" hidden>
       <div class="journal-console">
         <div class="journal-toolbar">
           <input id="journal-search" class="field" type="search" placeholder="🔍 Поиск по процессу или событию" aria-label="Поиск по процессу или событию">
-          <select id="journal-filter" class="field" aria-label="Категория событий"><option value="all">Все события</option><option value="error">Ошибки</option><option value="flow">Соединения</option><option value="system">Программа</option></select>
+          <select id="journal-filter" class="field" aria-label="Категория событий"><option value="all">Все события</option><option value="error">Ошибки</option><option value="flow">Соединения</option><option value="system">Программа</option><option value="stats">Счётчики движка</option></select>
         </div>
         <div id="journal-list" class="journal-list" tabindex="0" aria-label="Журнал событий, новые сверху"></div>
       </div>

@@ -2,6 +2,7 @@
 //! Использует только встроенные тестовые данные и временный Store; НЕ открывает
 //! WinDivert/сокеты, ничего не отправляет и не меняет выбор приложения.
 //! НЕ доказывает порядок e1, принадлежность процессу/отправителю или доставку.
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::{
     fs,
     path::PathBuf,
@@ -45,10 +46,28 @@ impl TempStore {
             .duration_since(UNIX_EPOCH)
             .map_err(|e| e.to_string())?
             .as_nanos();
-        let path =
+        // Счётчик поверх времени: на Windows часы идут шагом около 15 мс,
+        // и два быстрых запуска подряд получали одинаковое имя.
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let mut path =
             std::env::temp_dir().join(format!("umbra-uz1-offline-{}-{now}", std::process::id()));
         // Создаём новую папку, никогда не переиспользуем и не удаляем чужую.
-        fs::create_dir(&path).map_err(|e| format!("Не удалось создать временный каталог: {e}"))?;
+        // При совпадении имени пробуем следующее, а не падаем.
+        for _ in 0..20 {
+            match fs::create_dir(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    path = std::env::temp_dir().join(format!(
+                        "umbra-uz1-offline-{}-{now}-{}",
+                        std::process::id(),
+                        NEXT.fetch_add(1, Ordering::Relaxed)
+                    ));
+                }
+                Err(e) => return Err(format!("Не удалось создать временный каталог: {e}")),
+            }
+        }
+        return Err("Не удалось создать временный каталог: имена заняты".to_string());
+        #[allow(unreachable_code)]
         Ok(Self(path))
     }
 }
@@ -634,8 +653,13 @@ fn run() -> Result<(), String> {
     if !selected.matches_domain("example.com") || rejected.matches_domain("example.com") {
         return Err("Снимки целей получились неожиданными".into());
     }
-    if safety::active_start_guard().is_ok() || safety::udp_target_verified() {
-        return Err("Защитные ограничения неожиданно отключены".into());
+    // Движок включён: guard больше не блокирует запуск. Офлайн-модель QUIC
+    // по-прежнему не считает принадлежность по UDP подтверждённой.
+    if safety::active_start_guard().is_err() {
+        return Err("Предохранитель неожиданно заблокировал запуск при наличии прав".into());
+    }
+    if safety::udp_target_verified() {
+        return Err("Офлайн-модель неожиданно подтвердила UDP-цель".into());
     }
     let packet =
         build_fake_udp(&IPV4_UDP, &[], CLIENT_INITIAL).map_err(|e| format!("fixture: {e:?}"))?;

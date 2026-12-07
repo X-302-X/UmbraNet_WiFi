@@ -32,14 +32,16 @@
     // Ошибку не скрываем по таймеру: пользователь должен успеть её прочитать.
     if (!error) noticeTimer = setTimeout(() => { notice.hidden = true; }, 6000);
   }
-  restartButton.addEventListener("click", () => showNotice("«Перезапуск» пока не подключён."));
+  // Кнопка «Перезапуск» пока ничего не делает и молчит: подсказки-заглушки убраны.
 
   // Mode and route pickers are visual until network components are connected.
   const modes = [...document.querySelectorAll("[data-mode]")];
   const comboTabs = [...document.querySelectorAll("[data-route-tab]")];
   const comboGroup = document.querySelector("#combo-tabs");
   const panels = { vpn: document.querySelector("#route-vpn"), dpi: document.querySelector("#route-dpi") };
-  let currentMode = "vpn";
+  // Приложение стартует в режиме DPI: только он управляет движком,
+  // поэтому «Старт» работает сразу, без ручного переключения.
+  let currentMode = "dpi";
   let comboView = "vpn";
   const invoke = window.__TAURI_INTERNALS__?.invoke;
   let dpiRunning = null; // null = состояние не подтверждено
@@ -48,6 +50,9 @@
   let faultNeedsStop = false;
   let awaitingRecovery = false;
   let dpiWatchTimer = null;
+  // Отчёт о счётчиках движка в журнал — раз в 10 секунд, пока DPI работает.
+  const STATS_INTERVAL_MS = 10000;
+  let statsTimer = null;
   let watchError = null;
   let recoveryNotified = false;
 
@@ -97,7 +102,9 @@
     const unknown = currentMode === "dpi" && !faultNeedsStop && (dpiRunning === null || stopUnconfirmed);
     mainButton.dataset.state = stopping ? "stop" : "start";
     mainButton.firstChild.textContent = stopping ? "■ " : "▶ ";
-    mainText.textContent = unknown ? "Проверить состояние" : stopping ? "Стоп" : "Старт";
+    // Кнопка всегда «Старт»/«Стоп». Неподтверждённое состояние не переименовывает
+    // её: она просто остаётся заблокированной до ответа движка.
+    mainText.textContent = stopping ? "Стоп" : "Старт";
     mainButton.disabled = controlBusy || (currentMode === "dpi" && stopUnconfirmed);
     for (const button of modes) button.disabled = controlBusy || ((dpiRunning === true || stopUnconfirmed || faultNeedsStop) && button.dataset.mode !== "dpi");
   }
@@ -144,10 +151,13 @@
     if (view.phase === "complete" && view.owned_closed && ["stopped", "absent"].includes(view.service_status)) {
       dpiRunning = false;
       stopUnconfirmed = false;
-      const text = `DPI остановлен. Состояние службы WinDivert в SCM: ${view.service_status === "stopped" ? "остановлена" : "отсутствует"}; это не доказывает выгрузку драйвера из памяти.`;
-      window.umbraJournal?.addRequired("system", text);
+      // Технические подробности SCM остаются в журнале, но не вылезают
+      // подсказкой поверх интерфейса: состояние видно по кнопке «Старт».
+      window.umbraJournal?.addRequired(
+        "system",
+        `DPI остановлен. Служба WinDivert в SCM: ${view.service_status === "stopped" ? "остановлена" : "отсутствует"}.`
+      );
       window.umbraJournal?.stopAfterDpi();
-      showNotice(text);
       return;
     }
     stopUnconfirmed = true;
@@ -155,84 +165,79 @@
     const text = `Остановка DPI не подтверждена: ${view.message || "неизвестное состояние"}`;
     window.umbraJournal?.addRequired("error", text);
     if (view.owned_closed) window.umbraJournal?.stopAfterDpi();
-    else { awaitingRecovery = true; scheduleDpiWatch(); }
+    else {
+      awaitingRecovery = true;
+      scheduleDpiWatch();
+      if (statsTimer === null) statsTimer = setInterval(pollEngineStats, STATS_INTERVAL_MS);
+    }
     showNotice(text, true);
   }
   mainButton.addEventListener("click", async () => {
     if (controlBusy) return;
-    if (currentMode !== "dpi") {
-      showNotice("«Старт» для этого режима пока не подключён.");
-      return;
-    }
+    if (currentMode !== "dpi") return;
     if (stopUnconfirmed) return;
     controlBusy = true;
-    const expected = dpiRunning;
-    const faultStop = faultNeedsStop;
-    const intendedStop = expected === true || faultStop;
-    if (intendedStop) window.umbraJournal?.addRequired("system", "Пользователь нажал «Стоп» DPI.");
-    let sent = null;
     renderMain();
     try {
-      // После автоошибки worker уже не работает, но Stop ещё должен попытаться
-      // остановить общую службу. Мост проверяет, что свой канал точно закрыт.
-      let stopping = faultStop;
-      if (!faultStop) {
-        // Не выполнять действие, отличное от надписи на кнопке.
-        const before = await readDpiState();
-        if (expected === true && before.running === false) {
-          // Рабочий поток мог завершиться между показом кнопки и нажатием.
-          window.umbraJournal?.addRequired("system", "Команда остановки пока не отправлена: проверяем аварийное состояние DPI.");
-          const control = parseStop(await invoke("dpi_control_status"));
-          if (control.phase === "failed") {
-            if (control.auto_fault && control.owned_closed) applyAutoFault(control);
-            else applyStop(control);
-          } else {
-            dpiRunning = null;
-            stopUnconfirmed = true;
-            const text = "Поток DPI больше не запущен; закрытие ресурсов не подтверждено.";
-            window.umbraJournal?.addRequired("error", text);
-            showNotice(text, true);
-          }
-          return;
-        }
-        if (expected === null || expected !== before.running) {
-          const text = "Состояние DPI обновлено. Проверьте кнопку и нажмите её ещё раз.";
-          if (intendedStop) window.umbraJournal?.addRequired("system", `Команда остановки не отправлена: ${text}`);
-          showNotice(text);
-          return;
-        }
-        stopping = before.running;
+      // ── Шаг 1. Спрашиваем факт, а не верим надписи на кнопке ──────────────
+      // Раньше решение принималось по локальной переменной dpiRunning, которая
+      // могла разойтись с движком. Отсюда и «работает на угад».
+      let running;
+      try {
+        running = parseDpiView(await invoke("dpi_strategy_list")).running;
+      } catch (error) {
+        // Состояние узнать нельзя — ничего не отправляем, чтобы не нажать вслепую.
+        throw new Error(`Не удалось узнать состояние DPI: ${String(error)}`);
       }
-      sent = stopping ? "stop" : "start";
-      if (!stopping) window.umbraJournal?.add("system", "Пользователь нажал «Старт» DPI.");
-      if (stopping) {
+
+      // ── Шаг 2. Действие строго по факту ──────────────────────────────────
+      if (running) {
+        window.umbraJournal?.addRequired("system", "Пользователь нажал «Стоп» DPI.");
         const final = await waitStop(await invoke("dpi_engine_stop"));
+        stopStatsPolling();
+        await pollEngineStats();
         applyStop(final);
         return;
       }
+
+      // Движок не запущен. Если предыдущая остановка не подтверждена — сначала
+      // добиваем её, иначе новый старт упрётся в занятый драйвер.
+      const control = parseStop(await invoke("dpi_control_status"));
+      if (control.phase === "stopping") {
+        applyStop(await waitStop(control));
+        return;
+      }
+      if (control.phase === "failed" && !control.owned_closed) {
+        applyStop(control);
+        return;
+      }
+
+      window.umbraJournal?.add("system", "Пользователь нажал «Старт» DPI.");
       const after = parseDpiView(await invoke("dpi_engine_start"));
-      dpiRunning = after.running;
-      if (after.last_error) throw new Error(after.last_error);
-      if (!after.running) throw new Error("DPI не запущен.");
+      if (!after.running) {
+        throw new Error(after.last_error || "Движок не запустился.");
+      }
+      dpiRunning = true;
+      stopUnconfirmed = false;
+      faultNeedsStop = false;
+      awaitingRecovery = false;
       recoveryNotified = false;
-      scheduleDpiWatch();
-      showNotice("DPI запущен.");
       window.umbraJournal?.startForDpi();
       window.umbraJournal?.add("system", "DPI запущен.");
+      startStatsPolling();
+      scheduleDpiWatch();
     } catch (error) {
       const text = `DPI: ${String(error)}`;
+      window.umbraJournal?.add("error", text);
       showNotice(text, true);
-      if (intendedStop) window.umbraJournal?.addRequired("error", text);
-      else window.umbraJournal?.add("error", text);
-      if (sent === "stop") {
-        // Текущий список стратегий не подтверждает закрытие ресурсов или службы.
-        stopUnconfirmed = true;
-        faultNeedsStop = false;
+      // После ошибки перечитываем настоящее состояние, чтобы кнопка показывала
+      // факт. Если прочитать не удалось — считаем состояние неизвестным.
+      try {
+        const view = parseDpiView(await invoke("dpi_strategy_list"));
+        dpiRunning = view.running;
+        stopUnconfirmed = false;
+      } catch (_) {
         dpiRunning = null;
-        awaitingRecovery = true;
-        scheduleDpiWatch();
-      } else {
-        try { await readDpiState(); } catch (_) { dpiRunning = null; }
       }
     } finally {
       controlBusy = false;
@@ -240,6 +245,27 @@
     }
   });
 
+
+  async function pollEngineStats() {
+    if (!invoke) return;
+    try {
+      const raw = await invoke("dpi_engine_stats");
+      const stats = typeof raw === "string" ? JSON.parse(raw) : raw;
+      window.umbraJournal?.updateStats?.(stats);
+    } catch (error) {
+      // Счётчики не должны ломать управление движком.
+      window.umbraJournal?.add?.("error", `Счётчики движка: ${String(error)}`);
+    }
+  }
+  function startStatsPolling() {
+    stopStatsPolling();
+    window.umbraJournal?.resetStats?.();
+    pollEngineStats();
+    statsTimer = setInterval(pollEngineStats, STATS_INTERVAL_MS);
+  }
+  function stopStatsPolling() {
+    if (statsTimer !== null) { clearInterval(statsTimer); statsTimer = null; }
+  }
 
   function renderRoutePicker() {
     const shown = currentMode === "combo" ? comboView : currentMode;
@@ -253,13 +279,17 @@
     for (const button of modes) button.setAttribute("aria-pressed", String(button.dataset.mode === currentMode));
   }
 
+  // Стартовое состояние: режим DPI выбран сразу, а статус движка подтянет
+  // обычный обработчик переключения режима — один путь вместо двух.
+  if (typeof renderRoutePicker === "function") renderRoutePicker();
+  if (typeof renderMain === "function") renderMain();
+
   for (const button of modes) button.addEventListener("click", async () => {
     if (controlBusy || ((dpiRunning === true || stopUnconfirmed || faultNeedsStop) && button.dataset.mode !== "dpi")) return;
     currentMode = button.dataset.mode;
     renderRoutePicker();
     renderMain();
     if (currentMode === "dpi") {
-      showNotice("Изменённые цели применяются при следующем запуске DPI. Конфликтующие программы WinDivert могут быть завершены; остановка общего драйвера может повлиять на другие программы.");
       if (dpiRunning === null && !stopUnconfirmed) {
         controlBusy = true; renderMain();
         try {

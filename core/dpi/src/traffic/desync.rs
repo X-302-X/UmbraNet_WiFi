@@ -18,6 +18,13 @@ pub enum DesyncError {
     TooManyPackets,
 }
 
+/// Верхний предел перекрытия сегментов.
+///
+/// В zapret `--dpi-desync-split-seqovl` штатно доходит до 681 (uz1) и 620
+/// (Flowseal 2.0.0), а ограничение 256 просто срезало перекрытие до
+/// бесполезного огрызка. Предел нужен только как защита от мусора в профиле.
+const MAX_SEQ_OVERLAP: usize = 1500;
+
 /// Способ задания позиции разреза в TCP payload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SplitPos {
@@ -46,6 +53,16 @@ pub enum Fooling {
     BadSeq(i32),
     /// Добавление TCP option 19 (MD5 Signature, 18 байт).
     Md5Sig,
+    /// Прибавление N к значению TCP timestamp (`tcp_ts=N` в zapret2).
+    ///
+    /// Это главный fooling в Flowseal 2.0.0: там почти везде стоит
+    /// `tcp_ts=-600000`. NegativeN сдвигает timestamp в прошлое, DPI считает
+    /// пакет «старым», вне своего окна отслеживания, и пропускает его как
+    /// уже виденный. Пакет при этом остаётся валидным для сервера.
+    ///
+    /// Работает только если у пакета есть опция TCP timestamp (kind 8),
+    /// иначе делать нечего — как и в zapret.
+    TcpTs(i32),
 }
 
 /// План одного desync-преобразования.
@@ -65,6 +82,39 @@ pub struct DesyncPlan {
     pub fake_payload: Vec<u8>,
     /// Разбить TLS ClientHello на несколько TLS-записей перед TCP-сегментацией.
     pub tls_record_split: Option<usize>,
+    /// Перекрытие сегментов (`split-seqovl` в терминах zapret): сколько байт
+    /// каждого следующего сегмента повторяют хвост предыдущего. Sequence number
+    /// при этом НЕ сдвигается — именно повтор данных в перекрытии ломает
+    /// склейку у DPI, который собирает поток по номерам последовательности.
+    pub seq_overlap: Option<usize>,
+    /// Образец, подставляемый в перекрытие вместо настоящих байт payload
+    /// (`split-seqovl-pattern`). Пусто — перекрываем реальными байтами.
+    pub overlap_pattern: Vec<u8>,
+    /// Обнулять IP ID в каждом созданном сегменте (`--ip-id=zero` в zapret).
+    /// Разные ID у сегментов одного потока выдают почерк отправителя; ноль
+    /// делает их неотличимыми от обычного трафика.
+    pub ip_id_zero: bool,
+    /// `fakedsplit` из zapret2: поддельная копия перед КАЖДОЙ настоящей частью.
+    ///
+    /// Последовательность: fake1 → real1 → fake1 → fake2 → real2 → fake2.
+    /// Настоящие части — разрез payload по `pos`; поддельные повторяют
+    /// соответствующий кусок той же длины, заполненный `fake_payload`.
+    /// Отличие от обычного `fake`: поддельная копия идёт вплотную к настоящей
+    /// части, а не только перед всем пакетом, и у каждой части своя.
+    pub fake_each_part: bool,
+}
+
+impl DesyncPlan {
+    /// Fooling для НАСТОЯЩИХ частей при `fakedsplit` — пусто.
+    ///
+    /// В zapret настоящие части уходят с `fooling = {tcp_ts_up}`, то есть
+    /// БЕЗ подмены TTL и без bad_sum: настоящий пакет обязан быть валидным,
+    /// иначе соединение не установится. Раньше здесь оставался TTL — и
+    /// настоящая часть уходила с подменённым TTL от подделки, чего быть
+    /// не должно.
+    fn no_fooling_for_real_parts(&self) -> Vec<Fooling> {
+        Vec::new()
+    }
 }
 
 impl Default for DesyncPlan {
@@ -77,6 +127,10 @@ impl Default for DesyncPlan {
             fooling: vec![Fooling::BadSum],
             fake_payload: Vec::new(),
             tls_record_split: None,
+            seq_overlap: None,
+            overlap_pattern: Vec::new(),
+            ip_id_zero: false,
+            fake_each_part: false,
         }
     }
 }
@@ -117,6 +171,32 @@ fn finish_sum(mut sum: u64) -> u16 {
 }
 
 /// Пересчитывает IPv4 header checksum (если IPv4) и TCP checksum.
+/// Образец для перекрытия сегментов по имени файла.
+///
+/// Образцы вшиты в бинарник: движок не должен зависеть от того, лежат ли
+/// файлы рядом с exe. Неизвестное имя — пустой вектор, и тогда перекрытие
+/// заполняется настоящими байтами payload (тоже рабочий режим seqovl).
+pub fn load_overlap_pattern(name: &str) -> Vec<u8> {
+    let base = name
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(name)
+        .to_ascii_lowercase();
+    match base.as_str() {
+        "tls_clienthello_www_google_com.bin" => {
+            include_bytes!("../../tests/fixtures/uz1/tls_clienthello_www_google_com.bin").to_vec()
+        }
+        "tls_clienthello_max_ru.bin" => {
+            include_bytes!("../../tests/fixtures/uz1/tls_clienthello_max_ru.bin").to_vec()
+        }
+        "quic_initial_www_google_com.bin" => {
+            include_bytes!("../../tests/fixtures/uz1/quic_initial_www_google_com.bin").to_vec()
+        }
+        "stun.bin" => include_bytes!("../../tests/fixtures/uz1/stun.bin").to_vec(),
+        _ => Vec::new(),
+    }
+}
+
 pub fn write_checksums(raw: &mut [u8], ipv6: bool, ip_len: usize) {
     let tcp_len = raw.len() - ip_len;
     raw[ip_len + 16..ip_len + 18].fill(0);
@@ -381,6 +461,9 @@ pub fn build_fake_tcp(
                 bad_sum = true;
             }
             Fooling::Md5Sig => {}
+            Fooling::TcpTs(delta) => {
+                shift_tcp_timestamp(&mut fake, ip_len, delta);
+            }
         }
     }
 
@@ -391,6 +474,274 @@ pub fn build_fake_tcp(
     }
 
     Ok(fake)
+}
+
+/// Сдвигает значение TCP timestamp внутри опций TCP-заголовка.
+///
+/// Так же, как `apply_fooling` в `zapret-lib.lua`: находится опция kind 8
+/// (timestamp) длиной 10 байт (2 служебных + 8 данных), и к первым четырём
+/// байтам её данных прибавляется `delta` с переполнением. Вторые четыре
+/// байта (echo reply) не трогаются.
+///
+/// Возвращает `false`, если опции нет или она битая — тогда применять
+/// нечего, и это не ошибка (в zapret тоже просто пишется в лог).
+fn shift_tcp_timestamp(seg: &mut [u8], ip_len: usize, delta: i32) -> bool {
+    let data_off = (seg[ip_len + 12] >> 4) as usize;
+    if data_off < 5 {
+        return false;
+    }
+    let opts_start = ip_len + 20;
+    let opts_end = ip_len + data_off * 4;
+    if seg.len() < opts_end {
+        return false;
+    }
+
+    let mut i = opts_start;
+    while i < opts_end {
+        let kind = seg[i];
+        // End of options: дальше только выравнивание.
+        if kind == 0 {
+            return false;
+        }
+        // NOP: однобайтовая опция.
+        if kind == 1 {
+            i += 1;
+            continue;
+        }
+        if i + 1 >= opts_end {
+            return false;
+        }
+        let len = seg[i + 1] as usize;
+        if len < 2 || i + len > opts_end {
+            return false;
+        }
+        // kind 8 — timestamp: служебные 2 байта, затем 8 байт данных.
+        if kind == 8 && len == 10 {
+            let ts = u32::from_be_bytes([seg[i + 2], seg[i + 3], seg[i + 4], seg[i + 5]]);
+            let shifted = ts.wrapping_add_signed(delta);
+            seg[i + 2..i + 6].copy_from_slice(&shifted.to_be_bytes());
+            return true;
+        }
+        i += len;
+    }
+    false
+}
+
+/// Заполняет `len` байт циклическим повтором образца.
+///
+/// Так же работает `pattern()` в zapret: образец повторяется с начала,
+/// независимо от смещения в потоке.
+fn fill_pattern(pattern: &[u8], len: usize) -> Vec<u8> {
+    if len == 0 {
+        return Vec::new();
+    }
+    if pattern.is_empty() {
+        return vec![0u8; len];
+    }
+    let mut out = Vec::with_capacity(len);
+    for i in 0..len {
+        out.push(pattern[i % pattern.len()]);
+    }
+    out
+}
+
+/// Собирает TCP-сегмент с заданным payload и абсолютным номером
+/// последовательности. Общая часть для обычных сегментов и для `fakedsplit`.
+#[allow(clippy::too_many_arguments)]
+fn build_segment(
+    raw: &[u8],
+    header_len: usize,
+    ip_len: usize,
+    ipv6: bool,
+    seq: u32,
+    ip_id: u16,
+    payload: &[u8],
+    psh_clear: bool,
+    fooling: &[Fooling],
+) -> Vec<u8> {
+    let mut seg = Vec::with_capacity(header_len + payload.len());
+    seg.extend_from_slice(&raw[..header_len]);
+    seg.extend_from_slice(payload);
+
+    if ipv6 {
+        let plen = (seg.len() - 40) as u16;
+        seg[4..6].copy_from_slice(&plen.to_be_bytes());
+    } else {
+        let tlen = seg.len() as u16;
+        seg[2..4].copy_from_slice(&tlen.to_be_bytes());
+        seg[4..6].copy_from_slice(&ip_id.to_be_bytes());
+    }
+
+    seg[ip_len + 4..ip_len + 8].copy_from_slice(&seq.to_be_bytes());
+
+    if psh_clear {
+        seg[ip_len + 13] &= !0x08;
+    }
+    // Настоящие части несут только подмену TTL; поддельные — весь набор fooling.
+    let mut bad_sum = false;
+    for f in fooling {
+        match *f {
+            Fooling::Ttl(ttl) => {
+                if ipv6 {
+                    seg[7] = ttl.max(1);
+                } else {
+                    seg[8] = ttl.max(1);
+                }
+            }
+            Fooling::BadSeq(delta) => {
+                let cur = u32::from_be_bytes([
+                    seg[ip_len + 4],
+                    seg[ip_len + 5],
+                    seg[ip_len + 6],
+                    seg[ip_len + 7],
+                ]);
+                let next = cur.wrapping_add_signed(delta);
+                seg[ip_len + 4..ip_len + 8].copy_from_slice(&next.to_be_bytes());
+            }
+            Fooling::BadSum => bad_sum = true,
+            Fooling::Md5Sig => {}
+            Fooling::TcpTs(delta) => {
+                // Правка опции должна идти до пересчёта контрольной суммы.
+                shift_tcp_timestamp(&mut seg, ip_len, delta);
+            }
+        }
+    }
+    write_checksums(&mut seg, ipv6, ip_len);
+    if bad_sum {
+        seg[ip_len + 16] ^= 0xff;
+        seg[ip_len + 17] ^= 0xff;
+    }
+    seg
+}
+
+/// `fakedsplit` из zapret2 (`lua/zapret-antidpi.lua`).
+///
+/// Порядок: fake1 → real1 → fake1 → fake2 → real2 → fake2, где real1/real2 —
+/// разрез payload по первой позиции из `plan.splits`, а fake1/fake2 —
+/// поддельные копии этих же кусков той же длины.
+///
+/// `seqovl` здесь уменьшает номер НАСТОЯЩЕЙ первой части и дописывает
+/// образец в её начало — как в `multisplit`.
+fn build_fakedsplit(
+    raw: &[u8],
+    plan: &DesyncPlan,
+    payload: &[u8],
+    header_len: usize,
+    ip_len: usize,
+    ipv6: bool,
+    base_seq: u32,
+    base_ip_id: u16,
+) -> Option<Vec<Vec<u8>>> {
+    let cuts = resolve_split_positions(payload, &plan.splits);
+    let pos = *cuts.first()?;
+    if pos == 0 || pos >= payload.len() {
+        return None;
+    }
+
+    // Кусок для подделки: если задан образец — он, иначе как в zapret нули.
+    let fake_bytes = fill_pattern(&plan.overlap_pattern, payload.len());
+    let tail_ff = plan.fake_payload.is_empty();
+    let fake_filler: Vec<u8> = if tail_ff {
+        // Как в zapret (`fakepat = "\0"` по умолчанию).
+        vec![0u8; payload.len()]
+    } else {
+        fill_pattern(&plan.fake_payload, payload.len())
+    };
+    let _ = fake_bytes;
+
+    let overlap = plan.seq_overlap.unwrap_or(0).min(MAX_SEQ_OVERLAP);
+    let real1_len = pos;
+
+    // real1 = [образец seqovl][payload[0..pos]], номер сдвинут назад.
+    let mut real1 = fill_pattern(&plan.overlap_pattern, overlap);
+    real1.extend_from_slice(&payload[..real1_len]);
+    let real2 = payload[pos..].to_vec();
+
+    // Подделки по длине ОРИГИНАЛЬНЫХ кусков (без seqovl-образца).
+    let fake1 = fake_filler[..real1_len].to_vec();
+    let fake2 = fake_filler[pos..].to_vec();
+
+    let seq1 = base_seq.wrapping_sub(overlap as u32);
+    let seq2 = base_seq.wrapping_add(pos as u32);
+
+    let ipid = |idx: u16| {
+        if plan.ip_id_zero {
+            0
+        } else {
+            base_ip_id.wrapping_add(idx)
+        }
+    };
+
+    let r1 = || {
+        build_segment(
+            raw,
+            header_len,
+            ip_len,
+            ipv6,
+            seq1,
+            ipid(0),
+            &real1,
+            false,
+            &plan.no_fooling_for_real_parts(),
+        )
+    };
+    let r2 = || {
+        build_segment(
+            raw,
+            header_len,
+            ip_len,
+            ipv6,
+            seq2,
+            ipid(1),
+            &real2,
+            false,
+            &plan.no_fooling_for_real_parts(),
+        )
+    };
+    let f1 = || {
+        build_segment(
+            raw,
+            header_len,
+            ip_len,
+            ipv6,
+            base_seq,
+            ipid(2),
+            &fake1,
+            false,
+            &plan.fooling,
+        )
+    };
+    let f2 = || {
+        build_segment(
+            raw,
+            header_len,
+            ip_len,
+            ipv6,
+            seq2,
+            ipid(3),
+            &fake2,
+            false,
+            &plan.fooling,
+        )
+    };
+
+    let mut out = Vec::new();
+    let repeats = plan.fake_repeats.max(1);
+    for _ in 0..repeats {
+        out.push(f1());
+    }
+    out.push(r1());
+    for _ in 0..repeats {
+        out.push(f1());
+    }
+    for _ in 0..repeats {
+        out.push(f2());
+    }
+    out.push(r2());
+    for _ in 0..repeats {
+        out.push(f2());
+    }
+    Some(out)
 }
 
 /// Применяет `DesyncPlan` к реальному IPv4/IPv6 TCP-пакету и возвращает
@@ -425,7 +776,6 @@ pub fn apply_desync(raw: &[u8], plan: &DesyncPlan) -> Result<Vec<Vec<u8>>, Desyn
         None => packet.payload.to_vec(),
     };
 
-    let cuts = resolve_split_positions(&working_payload, &plan.splits);
     let mut segments = Vec::new();
     let mut start = 0usize;
     let base_seq = tcp.sequence;
@@ -435,15 +785,69 @@ pub fn apply_desync(raw: &[u8], plan: &DesyncPlan) -> Result<Vec<Vec<u8>>, Desyn
         u16::from_be_bytes([raw[4], raw[5]])
     };
 
+    // fakedsplit — отдельная последовательность пакетов, обычная сегментация
+    // для него не подходит: подделка идёт перед каждой настоящей частью.
+    if plan.fake_each_part {
+        if let Some(out) = build_fakedsplit(
+            raw,
+            plan,
+            &working_payload,
+            header_len,
+            ip_len,
+            ipv6,
+            base_seq,
+            base_ip_id,
+        ) {
+            if out.len() > MAX_DESYNC_PACKETS {
+                return Err(DesyncError::TooManyPackets);
+            }
+            return Ok(out);
+        }
+        return Err(DesyncError::Unsupported);
+    }
+
+    let cuts = resolve_split_positions(&working_payload, &plan.splits);
     let boundaries: Vec<usize> = cuts
         .iter()
         .copied()
         .chain(std::iter::once(working_payload.len()))
         .collect();
 
+    // Семантика seqovl как в zapret (проверено по zapret2,
+    // `lua/zapret-antidpi.lua`, функция `multisplit`):
+    //
+    //   `seqovl` уменьшает sequence number ПЕРВОГО сегмента на N и добавляет
+    //   N байт образца В НАЧАЛО этого сегмента. Остальные сегменты идут как
+    //   обычно, с обычными номерами.
+    //
+    //   part = pattern(pat, 1, seqovl) .. part
+    //   send(part, seq = pos_start - 1 - seqovl)
+    //
+    // Раньше здесь повторялся хвост прошлого сегмента перед каждым разрезом.
+    // Это другой механизм: он не уменьшал номер первого сегмента, а значит
+    // главное — сдвиг потока назад, из-за которого DPI склеивает данные
+    // неверно — не происходило вовсе.
+    //
+    // Если образец не задан, zapret заполняет перекрытие нулями.
+    let overlap = plan.seq_overlap.unwrap_or(0).min(MAX_SEQ_OVERLAP);
+
     for (idx, &end) in boundaries.iter().enumerate() {
-        let mut seg = Vec::with_capacity(header_len + (end - start));
+        // Перекрытие только у первого сегмента.
+        let overlap_len = if idx == 0 { overlap } else { 0 };
+
+        let mut seg = Vec::with_capacity(header_len + overlap_len + (end - start));
         seg.extend_from_slice(&raw[..header_len]);
+        // Сначала образец, потом настоящие данные сегмента.
+        if overlap_len > 0 {
+            if plan.overlap_pattern.is_empty() {
+                seg.extend(std::iter::repeat(0u8).take(overlap_len));
+            } else {
+                let pattern = &plan.overlap_pattern;
+                for i in 0..overlap_len {
+                    seg.push(pattern[i % pattern.len()]);
+                }
+            }
+        }
         seg.extend_from_slice(&working_payload[start..end]);
 
         if ipv6 {
@@ -452,11 +856,21 @@ pub fn apply_desync(raw: &[u8], plan: &DesyncPlan) -> Result<Vec<Vec<u8>>, Desyn
         } else {
             let tlen = seg.len() as u16;
             seg[2..4].copy_from_slice(&tlen.to_be_bytes());
-            let ip_id = base_ip_id.wrapping_add(idx as u16);
+            let ip_id = if plan.ip_id_zero {
+                0
+            } else {
+                base_ip_id.wrapping_add(idx as u16)
+            };
             seg[4..6].copy_from_slice(&ip_id.to_be_bytes());
         }
 
-        let seg_seq = base_seq.wrapping_add(start as u32);
+        // Номер последовательности указывает на начало сегмента, включая
+        // добавленный образец. У первого сегмента он на `overlap` МЕНЬШЕ
+        // исходного и уходит в отрицательную область — по модулю 2^32 это
+        // нормально и именно этого ждёт TCP. `saturating_sub` здесь был бы
+        // ошибкой: он обнулял сдвиг ровно там, где перекрытие и начинается.
+        let seq_offset = (start as i64 - overlap_len as i64) as u32;
+        let seg_seq = base_seq.wrapping_add(seq_offset);
         seg[ip_len + 4..ip_len + 8].copy_from_slice(&seg_seq.to_be_bytes());
 
         // PSH оставляем только на последнем сегменте

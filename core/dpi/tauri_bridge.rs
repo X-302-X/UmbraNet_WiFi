@@ -375,6 +375,9 @@ struct StrategyInner {
     worker: Option<umbranet_dpi::capture::active_stop::Worker>,
     supervisor: Option<Arc<umbranet_dpi::capture::active_supervisor::Supervisor>>,
     events: Option<std::sync::mpsc::Receiver<String>>,
+    /// Счётчики движка, которые рабочий поток обновляет, а UI читает.
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    live_stats: Option<Arc<Mutex<umbranet_dpi::engine::EngineStats>>>,
     running_id: Option<String>,
     last_error: Option<String>,
     auto_domains: Vec<String>,
@@ -397,6 +400,8 @@ impl StrategyState {
                 worker: None,
                 supervisor: None,
                 events: None,
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                live_stats: None,
                 running_id: None,
                 last_error: None,
                 auto_domains: Vec::new(),
@@ -511,13 +516,15 @@ pub async fn dpi_engine_start(
             let plan = store.prepare_selected_session(profiles)?;
             plan.check_known_limits()?;
             let id = plan.strategy().id.clone();
-            let dll = AppPaths::new(&app_root()?).driver_dll();
-            (id, plan, dll)
+            let paths = AppPaths::new(&app_root()?);
+            // Без файлов драйвера открывать нечего: это не «небезопасно», а «нечего запускать».
+            umbranet_dpi::safety::check_driver_files(&paths.driver_dll(), &paths.driver_sys())?;
+            (id, plan, paths.driver_dll())
         };
         let filter = plan.active_capture_filter()?;
         let auto = AutoHostList::load(&AppPaths::new(&app_root()?).strategy_dir());
         let auto_domains = auto.domains();
-        // Отдельный guard не позволяет запустить текущий одно-пакетный pipeline.
+        // Движок обрабатывает пакеты в живом цикле (run_channel -> process_packet).
         let mut engine = plan.make_guarded_engine(Some(auto))?;
 
         let channel = match umbranet_dpi::capture::windivert::DivertChannel::open(&dll, filter) {
@@ -536,9 +543,12 @@ pub async fn dpi_engine_start(
         let thread_gate = Arc::clone(&diagnostic.1);
         let thread_strategy = Arc::clone(&state.inner);
         let (events_tx, events_rx) = std::sync::mpsc::channel::<String>();
+        // Счётчики, которые рабочий поток обновляет, а UI читает раз в 10 секунд.
+        let live_stats = Arc::new(Mutex::new(umbranet_dpi::engine::EngineStats::default()));
+        let thread_stats = Arc::clone(&live_stats);
         let handle = match std::thread::Builder::new().name("umbra-dpi-worker".into()).spawn(move || {
             let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                engine.run_channel(&thread_channel, &thread_stop)
+                engine.run_channel_with_stats(&thread_channel, &thread_stop, &thread_stats)
             })) {
                 Ok(result) => result.map_err(|error| error.to_string()),
                 Err(_) => Err("panic рабочего потока DPI".to_string()),
@@ -595,6 +605,7 @@ pub async fn dpi_engine_start(
         inner.worker = Some(handle);
         inner.supervisor = Some(supervisor);
         inner.events = Some(events_rx);
+        inner.live_stats = Some(live_stats);
         inner.auto_domains = auto_domains;
         inner.running_id = Some(id);
         inner.last_error = None;
@@ -828,6 +839,44 @@ pub fn dpi_engine_stop(
 }
 
 /// Очищает автоматически собранный список доменов.
+/// Счётчики работающего движка для журнала UI.
+///
+/// Читаются раз в 10 секунд, пока DPI запущен. Отдают только числа и короткий
+/// список доменов — никакого содержимого трафика.
+#[tauri::command]
+pub fn dpi_engine_stats(state: State<'_, StrategyState>) -> Result<String, String> {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        let inner = state.try_lock()?;
+        let running = inner.running_id.is_some();
+        let snapshot = match &inner.live_stats {
+            Some(shared) => shared
+                .lock()
+                .map_err(|_| "Счётчики движка недоступны".to_string())?
+                .clone(),
+            None => umbranet_dpi::engine::EngineStats::default(),
+        };
+        let hosts: Vec<String> = snapshot.hosts.iter().map(|h| quote(h)).collect();
+        return Ok(format!(
+            "{{\"running\":{},\"seen\":{},\"tcp_desynced\":{},\"udp_desynced\":{},\"hosts_matched\":{},\"udp_bindings\":{},\"packets_changed\":{},\"uptime_secs\":{},\"hosts\":[{}]}}",
+            running,
+            snapshot.seen,
+            snapshot.tcp_desynced,
+            snapshot.udp_desynced,
+            snapshot.hosts_matched,
+            snapshot.udp_bindings,
+            snapshot.packets_changed,
+            snapshot.uptime_secs,
+            hosts.join(",")
+        ));
+    }
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    {
+        let _ = state;
+        Ok("{\"running\":false,\"seen\":0,\"tcp_desynced\":0,\"udp_desynced\":0,\"hosts_matched\":0,\"udp_bindings\":0,\"packets_changed\":0,\"uptime_secs\":0,\"hosts\":[]}".to_string())
+    }
+}
+
 #[tauri::command]
 pub fn dpi_autohostlist_clear(state: State<'_, StrategyState>) -> Result<String, String> {
     let mut inner = state.try_lock()?;

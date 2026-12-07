@@ -6,8 +6,12 @@
   const panel = document.querySelector(".task-panel");
   const key = "umbranet-wifi.dispatcher-height.v1";
   const minimum = 80;
+  const catalogPanel = container.querySelector(".catalog-panel");
   const title = container.querySelector(".page-title");
-  const catalogMinimum = () => 130 + (title ? title.offsetHeight : 0);
+  // Каталогу нужно остаться видимым: заголовок, поиск и хотя бы одна строка.
+  // Раньше сюда добавляли 130 px «на глаз» — из-за этого сверху оставался
+  // запас, а снизу появлялся лишний внутренний скролл.
+  const catalogMinimum = () => (title ? title.offsetHeight : 0) + 96;
   let preferred = 255;
   let drag = null;
 

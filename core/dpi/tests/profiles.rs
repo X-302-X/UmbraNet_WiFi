@@ -195,13 +195,16 @@ fn bundled_original_uz1_is_listed_preserved_and_not_executable() {
         panic!("legacy data lost")
     };
     assert_eq!(profile, &input); // including order, repeats, duplicate flags and placeholders
+                                 // uz1 исполняется живым циклом: секции конвертируются в план по порту,
+                                 // поэтому «подключение не завершено» больше не выставляется.
     assert!(
-        profiles
+        !profiles
             .list()
             .iter()
             .find(|p| p.id == "uz1")
             .unwrap()
-            .implementation_pending
+            .implementation_pending,
+        "uz1 готов к запуску — флаг незавершённости снят"
     );
     assert!(!loaded.is_pass_through());
     assert!(loaded.to_desync_plan(None).is_err());
@@ -216,10 +219,15 @@ fn bundled_original_uz1_is_listed_preserved_and_not_executable() {
         inspected.matching_sections(umbranet_dpi::uz1_plan::Protocol::Tcp, 443),
         [1, 2]
     );
-    assert!(plan.check_known_limits().unwrap_err().contains("Uz1"));
-    assert!(plan.make_offline_engine(None).is_err());
-    assert!(plan.make_guarded_engine(None).is_err());
-    assert!(umbranet_dpi::safety::active_start_guard().is_err());
+    // Uz1 больше не запрещён: аргументы разбираются, секции конвертируются
+    // в живой план по порту. Неподдерживаемый профиль отвергается на разборе.
+    assert!(
+        plan.check_known_limits().is_ok(),
+        "валидный Uz1 должен допускаться к запуску"
+    );
+    assert!(plan.make_offline_engine(None).is_ok());
+    assert!(plan.make_guarded_engine(None).is_ok());
+    assert!(umbranet_dpi::safety::active_start_guard().is_ok()); // движок включён
     let _ = std::fs::remove_dir_all(dir);
 }
 

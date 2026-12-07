@@ -138,7 +138,8 @@ pub fn build_fake_udp(
                 }
             }
             Fooling::BadSum => bad_sum = true,
-            Fooling::BadSeq(_) | Fooling::Md5Sig => {}
+            // TCP timestamp к UDP неприменим: у UDP нет TCP-заголовка.
+            Fooling::BadSeq(_) | Fooling::Md5Sig | Fooling::TcpTs(_) => {}
         }
     }
 

@@ -16,3 +16,16 @@ aes = "0.8"
 aes-gcm = "0.10"
 hkdf = "0.12"
 sha2 = "0.10"
+# NOTE (zapret2 / PR #18202 concepts):
+# - Lua-desync (lua/blobs.lua) is implemented as a pure-Rust stub in
+#   src/traffic/lua.rs and does NOT require an external Lua crate.
+#   The crates `lua-rs = "0.12"`, `winws2 = "0.1"` and `quic-v2 = "0.1"`
+#   do not exist on crates.io (lua-rs latest is 0.0.11 from 2020,
+#   winws2/quic-v2 are not published), so they were removed to fix
+#   `cargo test --locked` dependency resolution.
+#   If real Lua embedding is needed later, use `mlua` (maintained).
+# - QUIC v2 (RFC 9369) parsing is already covered by the offline
+#   parser above (aes/aes-gcm/hkdf/sha2), no extra crate needed.
+# - WinDivert access stays via direct DLL loading in
+#   src/capture/windivert.rs (patched WinDivert.dll v2.2.2-zapret2),
+#   no `winws2` crate needed.

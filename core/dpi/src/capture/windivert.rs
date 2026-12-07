@@ -17,6 +17,11 @@ const MAX_PACKET: usize = 40 + 65_535;
 const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: u32 = 0x0000_0100;
 const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
 
+/// Patched WinDivert.dll version used by zapret2 (PR #18202).
+/// The engine loads WinDivert.dll directly (no `winws2` crate);
+/// this constant only documents which patched build is expected.
+pub const WINDIVERT_PATCH_VERSION: &str = "v2.2.2-zapret2";
+
 pub use super::address::WinDivertAddress;
 
 pub(super) type Handle = *mut c_void;
@@ -663,14 +668,46 @@ mod tests {
                 assert!(!matches(&inbound, true, false, false, ipv6));
                 assert!(!matches(&outbound, true, true, false, ipv6));
                 assert!(!matches(&outbound, true, false, true, ipv6));
-                assert!(!matches(
-                    &packet(ipv6, 17, 55000, port),
-                    true,
-                    false,
-                    false,
-                    ipv6
-                ));
+                // UDP (QUIC) берём только на 443 и только в обе стороны:
+                // остальные UDP-порты идут мимо движка.
+                let udp_out = packet(ipv6, 17, 55000, port);
+                if port == 443 {
+                    assert!(
+                        matches(&udp_out, true, false, false, ipv6),
+                        "UDP 443 наружу"
+                    );
+                    assert!(
+                        matches(&packet(ipv6, 17, port, 55000), false, false, false, ipv6),
+                        "UDP 443 внутрь"
+                    );
+                    assert!(
+                        !matches(&udp_out, false, false, false, ipv6),
+                        "входящая метка"
+                    );
+                    assert!(!matches(&udp_out, true, true, false, ipv6), "loopback");
+                    assert!(!matches(&udp_out, true, false, true, ipv6), "impostor");
+                } else {
+                    assert!(
+                        !matches(&udp_out, true, false, false, ipv6),
+                        "UDP не на 443 не захватывается"
+                    );
+                    assert!(!matches(
+                        &packet(ipv6, 17, port, 55000),
+                        false,
+                        false,
+                        false,
+                        ipv6
+                    ));
+                }
             }
+            // UDP 443 на произвольном порту вне списка тоже не должен проходить.
+            assert!(matches(
+                &packet(ipv6, 17, 55000, 443),
+                true,
+                false,
+                false,
+                ipv6
+            ));
             assert!(!matches(
                 &packet(ipv6, 6, 55000, 8080),
                 true,

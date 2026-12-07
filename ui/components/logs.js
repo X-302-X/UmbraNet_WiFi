@@ -98,23 +98,136 @@
     });
   }
 
-  function append(kind, text, details = null, timestamp = Date.now()) {
+  // toFile=false — строка только на экране; запись в файл делает вызывающий.
+  // Нужно для счётчиков: они обновляются на месте, а в файл идут отдельными
+  // замерами, иначе первая запись уходила бы дважды.
+  function append(kind, text, details = null, timestamp = Date.now(), toFile = true) {
     const entry = {kind, text: String(text), details, timestamp};
     entries.push(entry);
-    queueForFile(entry);
+    if (toFile) queueForFile(entry);
     if (!renderPending) {
       renderPending = true;
       requestAnimationFrame(() => { renderPending = false; render(true); });
     }
+    return entry;
   }
   function add(kind, text, details = null, timestamp = Date.now()) {
     if (recording) append(kind, text, details, timestamp);
   }
   // Нажатие Stop и ошибки видны даже после предыдущей остановки записи.
   function addRequired(kind, text) { append(kind, text); }
+  // Счётчики движка.
+  //
+  // Раньше строка была ОДНА и переписывалась на месте: приходил новый замер —
+  // старый исчезал. По журналу нельзя было понять, что происходило минуту
+  // назад, и нельзя было сравнить интервалы.
+  //
+  // Теперь каждый замер (раз в 10 секунд) добавляет НОВУЮ строку с секундами
+  // и приростом за интервал: видно, шёл ли трафик именно в эти 10 секунд,
+  // а не «сколько всего с начала».
+  let lastStats = null;
+
+  const COUNTER_FIELDS = [
+    ["seen", "пакетов"],
+    ["packets_changed", "изменено"],
+    ["tcp_desynced", "TCP"],
+    ["udp_desynced", "UDP"],
+  ];
+  const SKIP_FIELDS = [
+    ["tcp_no_host", "без домена"],
+    ["tcp_host_miss", "чужой домен"],
+    ["udp_unbound", "UDP без привязки"],
+  ];
+
+  /// Прирост с прошлого замера. Если счётчики уменьшились — это новый запуск
+  /// движка, и приростом считаем всё накопленное.
+  function delta(cur, prev) {
+    const now = Number(cur || 0);
+    const was = Number(prev || 0);
+    return now >= was ? now - was : now;
+  }
+  function signed(n) {
+    return n > 0 ? `+${n}` : "0";
+  }
+  function clock(ms) {
+    const d = new Date(ms);
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
+  function uptimeText(secs) {
+    const uptime = Math.max(0, Math.round(secs || 0));
+    const hh = String(Math.floor(uptime / 3600)).padStart(2, "0");
+    const mm = String(Math.floor((uptime % 3600) / 60)).padStart(2, "0");
+    const ss = String(uptime % 60).padStart(2, "0");
+    return `${hh}:${mm}:${ss}`;
+  }
+
+  /// Строка для экрана: две части — «что происходит» и «что пропущено».
+  /// Многострочная, потому что одна длинная строка не читается в узкой панели.
+  function statsLines(d, prev) {
+    const counters = COUNTER_FIELDS.map(
+      ([key, label]) => `${label} ${d[key] || 0} (${signed(delta(d[key], prev?.[key]))})`
+    );
+    const skip = SKIP_FIELDS.map(([key, label]) => `${label} ${d[key] || 0}`).join(" · ");
+    const extras = [
+      `доменов ${d.hosts_matched || 0}`,
+      `по адресу ${d.tcp_by_address || 0}`,
+      `привязок ${d.udp_bindings || 0}`,
+    ].join(" · ");
+    const hosts = Array.isArray(d.hosts) ? d.hosts.filter(Boolean) : [];
+    const head =
+      `${STATS_TEXT} ${clock(Date.now())} · ` +
+      counters.join(" · ") +
+      ` · работает ${uptimeText(d.uptime_secs)}`;
+    const tail = `пропущено: ${skip} · ${extras}` +
+      (hosts.length ? ` · совпали: ${hosts.slice(0, 6).join(", ")}${hosts.length > 6 ? "…" : ""}` : "");
+    return [head, tail];
+  }
+
+  /// Та же информация одной строкой — для файла журнала.
+  function statsFileLine(d, prev) {
+    const counters = COUNTER_FIELDS.map(
+      ([key, label]) => `${label} ${d[key] || 0} (+${delta(d[key], prev?.[key])})`
+    );
+    const skip = SKIP_FIELDS.map(([key, label]) => `${label} ${d[key] || 0}`).join(", ");
+    return (
+      `${STATS_TEXT} ${clock(Date.now())} · ${counters.join(" · ")}` +
+      ` · работает ${uptimeText(d.uptime_secs)}` +
+      ` · пропущено: ${skip}` +
+      ` · доменов ${d.hosts_matched || 0}` +
+      ` · по адресу ${d.tcp_by_address || 0}` +
+      ` · привязок ${d.udp_bindings || 0}`
+    );
+  }
+
+  function updateStats(details) {
+    if (!recording) return;
+    const prev = lastStats;
+    const [head, tail] = statsLines(details || {}, prev);
+    // Запись на экране: многострочная, новая каждый замер.
+    const entry = { kind: STATS_KIND, text: `${head}\n${tail}`, details, timestamp: Date.now() };
+    entries.push(entry);
+    if (!renderPending) {
+      renderPending = true;
+      requestAnimationFrame(() => { renderPending = false; render(true); });
+    }
+    // В файл — одной строкой на замер. Пишем всегда: это ещё и признак того,
+    // что движок жив, даже когда трафика нет.
+    pending.push(JSON.stringify({
+      время: time(Date.now()),
+      тип: STATS_KIND,
+      событие: statsFileLine(details || {}, prev),
+    }));
+    scheduleSave();
+    lastStats = details || {};
+  }
+
+  function resetStats() { lastStats = null; }
   function startForDpi() {
     if (!recording) skipNextView = true;
     recording = true;
+    // Новый запуск движка — новый отсчёт приростов.
+    lastStats = null;
     append("system", "Запись журнала включена после запуска DPI.");
   }
   function stopAfterDpi() {
@@ -131,6 +244,10 @@
   }
   // Свободный текст может содержать любые адреса, пути или личные сведения.
   // Сокращённый вариант включает только известные безопасные системные строки.
+  // Счётчики движка: отдельный вид строки, чтобы 10-секундные отчёты
+  // не раздували журнал строками, а обновлялись в одном месте.
+  const STATS_KIND = "stats";
+  const STATS_TEXT = "Счётчики движка";
   const SAFE_SYSTEM_MESSAGES = new Set([
     "Приложение открыто.",
     "Запись журнала включена после запуска DPI.",
@@ -148,6 +265,7 @@
     "DPI запущен."
   ]);
   function summary(e, full) {
+    if (e.kind === STATS_KIND) return e.text;
     if (e.kind === "error") return full ? e.text : "Ошибка: подробности скрыты";
     if (e.kind !== "flow") return full || SAFE_SYSTEM_MESSAGES.has(e.text) ? e.text : "Системное событие: подробности скрыты";
     const d = e.details || {};
@@ -201,7 +319,17 @@
     const content = document.createElement("div");
     content.className = "journal-content";
     const d = item.details || {};
-    if (item.kind === "flow") {
+    if (item.kind === STATS_KIND) {
+      content.className = "journal-content journal-stats";
+      // Две строки: что происходит и что пропущено.
+      const [head, tail] = String(item.text).split("\n");
+      const first = document.createElement("span");
+      first.textContent = head;
+      const second = document.createElement("span");
+      second.className = "journal-stats-tail";
+      second.textContent = tail || "";
+      content.append(first, second);
+    } else if (item.kind === "flow") {
       const event = document.createElement("span");
       event.textContent = d.established ? "Новое соединение · " : "Соединение закрыто (не обязательно обрыв) · ";
       content.append(event);
@@ -224,7 +352,9 @@
     let shown = 0;
     for (let i = entries.length - 1; i >= 0; i--) {
       const item = entries[i];
-      if (filter.value !== "all" && item.kind !== filter.value) continue;
+      // «Программа» — всё о работе приложения, включая отчёты о счётчиках.
+      const kind = filter.value === "system" && item.kind === STATS_KIND ? "system" : item.kind;
+      if (filter.value !== "all" && kind !== filter.value) continue;
       if (query && !summary(item, true).toLocaleLowerCase("ru").includes(query)) continue;
       fragment.append(makeRow(item)); shown++;
     }
@@ -256,7 +386,7 @@
       add("flow", "", event, event.observed_ms);
     }
   }
-  window.umbraJournal = { add, addRequired, addFlowView, startForDpi, stopAfterDpi };
+  window.umbraJournal = { add, addRequired, addFlowView, startForDpi, stopAfterDpi, updateStats, resetStats };
   search.addEventListener("input", () => render());
   filter.addEventListener("change", () => render());
 

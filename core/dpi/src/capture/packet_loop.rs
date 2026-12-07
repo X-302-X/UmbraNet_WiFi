@@ -751,7 +751,8 @@ mod tests {
                 vec![(vec![1, 2, 3], 71), (vec![4, 5], 72)]
             );
             assert_eq!(*mock.completed.borrow(), *mock.attempts.borrow());
-            assert!(crate::safety::active_start_guard().is_err());
+            // Движок включён: guard больше не блокирует запуск.
+            assert!(crate::safety::active_start_guard().is_ok());
         }
         #[test]
         fn mock_stop_before_processing_drains_original_without_calling_processor() {

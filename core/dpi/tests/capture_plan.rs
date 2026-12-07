@@ -39,7 +39,10 @@ fn discord_card_enables_voice_diagnostics_in_snapshot_only() {
     );
 }
 #[test]
-fn discord_process_enables_voice_diagnostics_but_other_process_does_not() {
+fn only_discord_service_enables_voice_diagnostics_not_a_process_name() {
+    // Раньше имя `discord.exe` в списке процессов включало голосовые UDP-порты.
+    // Это расширяло захват за пределы того, что пользователь отметил, поэтому
+    // теперь голос включён ТОЛЬКО при выборе самого сервиса Discord.
     let (catalog, strategy) = inputs();
     let mut s = Selection::default();
     s.add_process("other.exe").unwrap();
@@ -50,9 +53,17 @@ fn discord_process_enables_voice_diagnostics_but_other_process_does_not() {
     );
     s.add_process("Discord.exe").unwrap();
     assert!(
+        !CapturePlan::from_snapshot(&s.snapshot(&catalog, &strategy).unwrap())
+            .unwrap()
+            .includes_discord_voice(),
+        "одно имя процесса не должно открывать голосовые порты"
+    );
+    s.set_service(&catalog, "discord", true).unwrap();
+    assert!(
         CapturePlan::from_snapshot(&s.snapshot(&catalog, &strategy).unwrap())
             .unwrap()
-            .includes_discord_voice()
+            .includes_discord_voice(),
+        "выбор сервиса Discord включает голос"
     );
 }
 #[test]

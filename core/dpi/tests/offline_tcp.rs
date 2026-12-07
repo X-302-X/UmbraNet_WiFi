@@ -1923,7 +1923,7 @@ fn uz1_tcp_path_matches_snapshot_and_only_builds_explicit_fixture_for_complete_p
             ),
             Ok(Outcome::MultiPacketOrRetransmitted)
         );
-        assert!(safety::active_start_guard().is_err());
+        assert!(safety::active_start_guard().is_ok()); // движок включён
     }
 }
 

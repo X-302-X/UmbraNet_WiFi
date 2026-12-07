@@ -35,7 +35,7 @@ fn rfc_vectors_decrypt_and_extract_synthetic_client_hello_for_both_versions() {
         let packet = open_client_initial(&coalesced, 0).unwrap();
         assert_eq!(packet.consumed, 1200); // trailing coalesced data is not silently treated as decrypted
     }
-    assert!(safety::active_start_guard().is_err());
+    assert!(safety::active_start_guard().is_ok()); // движок включён
     assert!(!safety::udp_target_verified());
 }
 

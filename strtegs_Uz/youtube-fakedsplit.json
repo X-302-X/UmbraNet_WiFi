@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "id": "youtube-fakedsplit",
+  "name": "YouTube (fakedsplit из zapret2)",
+  "actions": [
+    { "fake_ds": {
+        "positions": [{ "offset": 1 }, "sld"],
+        "bytes": 620,
+        "pattern": "{bin}\\tls_clienthello_www_google_com.bin",
+        "repeats": 5,
+        "fooling": [{ "ttl": 1 }, "bad_sum"]
+    } }
+  ]
+}

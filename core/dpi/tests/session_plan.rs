@@ -90,8 +90,17 @@ fn service_and_process_choices_are_preserved_and_known_limits_fail_closed() {
     assert!(plan.matches_domain("discord.com"));
     assert!(plan.manual_processes().contains("custom.exe"));
     assert!(plan.service_processes()["discord"].contains("discord.exe"));
-    assert!(plan.check_known_limits().is_err());
-    assert!(plan.make_offline_engine(None).is_err());
+    // Выбор процесса больше не запрещает запуск: фильтр захвата строится по
+    // портам, а область обхода задают домены. Раньше выбор сервиса discord сам
+    // добавлял discord.exe и навсегда блокировал старт.
+    assert!(plan.check_known_limits().is_ok());
+    assert!(plan.make_offline_engine(None).is_ok());
+    // Голос выплачивается только при выборе сервиса Discord.
+    let filter = plan.active_capture_filter().unwrap();
+    assert!(
+        filter.contains("19294"),
+        "выбран Discord — голосовые порты открыты"
+    );
     store.apply("service", "discord", false).unwrap();
     store.apply("remove_process", "custom.exe", false).unwrap();
     assert!(plan.services().contains("discord"));
@@ -99,9 +108,10 @@ fn service_and_process_choices_are_preserved_and_known_limits_fail_closed() {
 }
 
 #[test]
-fn process_only_and_udp_strategy_are_explicitly_unsupported() {
+fn process_selection_is_still_unsupported_but_udp_strategy_is_allowed() {
     let dir = Temp::new();
     let mut store = Store::open(&dir.0).unwrap();
+    // Привязки по процессу нет — это по-прежнему явный отказ.
     store.apply("add_process", "client.exe", true).unwrap();
     assert!(store
         .prepare_session(&strategy())
@@ -110,12 +120,12 @@ fn process_only_and_udp_strategy_are_explicitly_unsupported() {
         .is_err());
     store.apply("remove_process", "client.exe", false).unwrap();
     store.apply("add_domain", "example.com", true).unwrap();
+    // UDP-стратегия разрешена: движок трогает QUIC только на адресах,
+    // куда уже ушёл домен из hostlist.
     let udp = Strategy::from_json(include_str!("../../../strtegs_Uz/quic-bypass.json")).unwrap();
-    assert!(store
-        .prepare_session(&udp)
-        .unwrap()
-        .check_known_limits()
-        .is_err());
+    let udp_plan = store.prepare_session(&udp).unwrap();
+    assert!(udp_plan.check_known_limits().is_ok());
+    assert!(udp_plan.active_capture_filter().is_ok());
     assert!(store
         .prepare_session(&strategy())
         .unwrap()
@@ -223,8 +233,11 @@ fn actual_selected_profile_and_targets_are_frozen_together_for_preparation() {
         assert!(filter.contains(&format!("tcp.DstPort == {port}")));
         assert!(filter.contains(&format!("tcp.SrcPort == {port}")));
     }
-    assert!(!filter.contains("udp."));
-    assert!(matches!(frozen.make_guarded_engine(None), Err(e) if e.contains("временно отключён")));
+    // UDP в фильтре есть: QUIC-пакеты должны доходить до движка,
+    // а право их менять решает привязка по TCP-сессии.
+    assert!(filter.contains("udp.DstPort == 443"));
+    assert!(filter.contains("udp.SrcPort == 443"));
+    assert!(frozen.make_guarded_engine(None).is_ok());
 }
 
 #[test]
@@ -249,13 +262,14 @@ fn actual_selected_profile_preparation_never_broadens_process_or_udp_scope() {
     profiles.select("split").unwrap();
     let plan = store.prepare_selected_session(&profiles).unwrap();
     assert!(plan.manual_processes().contains("other.exe"));
-    assert!(plan.check_known_limits().is_err());
-    assert!(plan.active_capture_filter().is_err());
+    // Процесс в выборе больше не повод отказывать в запуске.
+    assert!(plan.check_known_limits().is_ok());
+    assert!(plan.active_capture_filter().is_ok());
     store.apply("remove_process", "other.exe", false).unwrap();
     let quic: Strategy =
         Strategy::from_json(include_str!("../../../strtegs_Uz/quic-bypass.json")).unwrap();
     profiles.select(&quic.id).unwrap();
     let plan = store.prepare_selected_session(&profiles).unwrap();
-    assert!(plan.check_known_limits().is_err());
-    assert!(plan.active_capture_filter().is_err());
+    assert!(plan.check_known_limits().is_ok());
+    assert!(plan.active_capture_filter().is_ok());
 }

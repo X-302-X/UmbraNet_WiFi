@@ -54,6 +54,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node core/dpi/tests/ui-journal-save.cjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node core/dpi/tests/ui-journal-stats.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node core/dpi/tests/ui-ai-page.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Check WinDivert files
         shell: pwsh
         run: |

@@ -24,10 +24,23 @@ mod fault_drain;
 mod service_wait;
 pub mod tcp_checksum;
 
-/// Предварительный двусторонний фильтр TCP для будущего активного режима.
-/// Он выбирает только диапазон наблюдения, а не подтверждает выбранную цель.
-/// UDP и установление связи с процессом пока не поддерживаются.
-pub const ACTIVE_TCP_WEB: &str = "!loopback and !impostor and ((outbound and (tcp.DstPort == 80 or tcp.DstPort == 443 or tcp.DstPort == 2053 or tcp.DstPort == 2083 or tcp.DstPort == 2087 or tcp.DstPort == 2096 or tcp.DstPort == 8443)) or (inbound and (tcp.SrcPort == 80 or tcp.SrcPort == 443 or tcp.SrcPort == 2053 or tcp.SrcPort == 2083 or tcp.SrcPort == 2087 or tcp.SrcPort == 2096 or tcp.SrcPort == 8443)))";
+/// Двусторонний фильтр активного режима: TCP-веб и QUIC.
+///
+/// UDP нужен на том же канале, иначе QUIC-пакеты до движка не доходят.
+/// Право изменять UDP решает сам движок: он трогает только адреса, куда уже
+/// ушёл домен из hostlist (привязка по TCP-сессии).
+/// Голос Discord идёт по UDP в диапазонах 19294–19344 и 50000–65535.
+/// Без них Discord вообще не доходил до движка — не «плохо обходился», а
+/// не перехватывался. Обработка UDP внутри движка по-прежнему разрешена
+/// только для адресов, куда ушёл домен из hostlist.
+// Фильтр живого захвата. Порты совпадают с тем, что запрашивает профиль
+// zapret (`--wf-tcp=80,443,2053,2083,2087,2096,8443 --wf-udp=443`), иначе
+// часть действий стратегии уходит в порты, которые никто не слушает.
+// UDP-диапазоны 19294-19344 и 50000-65535 оставлены только для голоса
+// Discord: без выбора сервиса Discord они открывают захват шире заявленного.
+pub const ACTIVE_TCP_WEB: &str = "!loopback and !impostor and ((outbound and (tcp.DstPort == 80 or tcp.DstPort == 443 or tcp.DstPort == 2053 or tcp.DstPort == 2083 or tcp.DstPort == 2087 or tcp.DstPort == 2096 or tcp.DstPort == 8443 or udp.DstPort == 443)) or (inbound and (tcp.SrcPort == 80 or tcp.SrcPort == 443 or tcp.SrcPort == 2053 or tcp.SrcPort == 2083 or tcp.SrcPort == 2087 or tcp.SrcPort == 2096 or tcp.SrcPort == 8443 or udp.SrcPort == 443)))";
+/// Тот же фильтр плюс голосовые UDP-порты Discord — только когда выбран сервис.
+pub const ACTIVE_TCP_WEB_VOICE: &str = "!loopback and !impostor and ((outbound and (tcp.DstPort == 80 or tcp.DstPort == 443 or tcp.DstPort == 2053 or tcp.DstPort == 2083 or tcp.DstPort == 2087 or tcp.DstPort == 2096 or tcp.DstPort == 8443 or udp.DstPort == 443 or (udp.DstPort >= 19294 and udp.DstPort <= 19344) or (udp.DstPort >= 50000 and udp.DstPort <= 65535))) or (inbound and (tcp.SrcPort == 80 or tcp.SrcPort == 443 or tcp.SrcPort == 2053 or tcp.SrcPort == 2083 or tcp.SrcPort == 2087 or tcp.SrcPort == 2096 or tcp.SrcPort == 8443 or udp.SrcPort == 443)))";
 
 const WEB: &str = "outbound and !loopback and (tcp.DstPort == 80 or tcp.DstPort == 443 or tcp.DstPort == 2053 or tcp.DstPort == 2083 or tcp.DstPort == 2087 or tcp.DstPort == 2096 or tcp.DstPort == 8443 or udp.DstPort == 443)";
 const WEB_AND_DISCORD_VOICE: &str = "outbound and !loopback and (tcp.DstPort == 80 or tcp.DstPort == 443 or tcp.DstPort == 2053 or tcp.DstPort == 2083 or tcp.DstPort == 2087 or tcp.DstPort == 2096 or tcp.DstPort == 8443 or udp.DstPort == 443 or (udp.DstPort >= 19294 and udp.DstPort <= 19344) or (udp.DstPort >= 50000 and udp.DstPort <= 65535))";
@@ -54,8 +67,12 @@ impl CapturePlan {
             return None;
         }
         Some(Self {
-            include_discord_voice: snapshot.services.contains("discord")
-                || snapshot.manual_processes.contains("discord.exe"),
+            // Голосовые порты Discord включаются при выборе сервиса. Выбор
+            // процесса `discord.exe` их НЕ включает: указать, что приложение
+            // крутится у пользователя, не значит выбрать его трафик целью
+            // обхода. Иначе одно имя в списке процессов расширяло захват
+            // далеко за пределы того, что пользователь отметил.
+            include_discord_voice: snapshot.services.contains("discord"),
         })
     }
 
@@ -69,8 +86,7 @@ impl CapturePlan {
             return Ok(None);
         }
         Ok(Some(Self {
-            include_discord_voice: selection.selected_services().contains("discord")
-                || selection.manual_processes().contains("discord.exe"),
+            include_discord_voice: selection.selected_services().contains("discord"),
         }))
     }
 
