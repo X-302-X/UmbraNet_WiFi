@@ -1,5 +1,27 @@
+use crate::traffic::application::{
+    payload_allowed, payload_matches, validate_payload_filter, L7Payload,
+};
 use crate::traffic::desync::{auto_ttl, DesyncPlan, Fooling, SplitPos};
 use serde::{Deserialize, Serialize};
+
+impl Action {
+    /// Фильтр `payload=` этого действия (zapret `payload=`), если задан.
+    ///
+    /// У `LuaDesync` поле `payload` — это байты кастомного payload, а не
+    /// фильтр, поэтому там возвращается `None`.
+    pub fn payload_filter(&self) -> Option<&str> {
+        match self {
+            Action::Fake { payload, .. }
+            | Action::Split { payload, .. }
+            | Action::Disorder { payload, .. }
+            | Action::TlsRecordSplit { payload, .. }
+            | Action::SeqOverlap { payload, .. }
+            | Action::UdpFake { payload, .. }
+            | Action::FakeDs { payload, .. } => payload.as_deref(),
+            Action::PassThrough | Action::LegacyUz1 { .. } | Action::LuaDesync { .. } => None,
+        }
+    }
+}
 
 /// Позиция разреза TCP payload в JSON-конфигурации стратегии.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,15 +114,26 @@ pub enum Action {
         repeats: u8,
         #[serde(default)]
         fooling: Vec<StrategyFooling>,
+        /// Фильтр типов payload (zapret `payload=`): действует только когда
+        /// классифицированный тип пакета входит в список. Нет поля —
+        /// действие выполняется для любого типа (поведение без фильтра).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload: Option<String>,
     },
     Split {
         positions: Vec<StrategySplitPos>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload: Option<String>,
     },
     Disorder {
         positions: Vec<StrategySplitPos>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload: Option<String>,
     },
     TlsRecordSplit {
         offset: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload: Option<String>,
     },
     /// Перекрытие сегментов (seqovl). Сколько байт каждого следующего сегмента
     /// повторяют хвост предыдущего.
@@ -109,12 +142,19 @@ pub enum Action {
         /// Образец вместо реальных байт (аналог split-seqovl-pattern).
         #[serde(default)]
         pattern: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload: Option<String>,
     },
     UdpFake {
         #[serde(default = "default_udp_repeats")]
         repeats: u8,
         #[serde(default)]
         fooling: Vec<StrategyFooling>,
+        /// Фильтр для UDP-пакетов: `quic_initial`, `discord_ip_discovery`,
+        /// `stun` и т.п. Нет поля — берутся все пакеты, прошедшие шлюз
+        /// детекта движка.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload: Option<String>,
     },
     /// `fakedsplit` из zapret2: подделка перед каждой настоящей частью.
     ///
@@ -131,6 +171,8 @@ pub enum Action {
         repeats: u8,
         #[serde(default)]
         fooling: Vec<StrategyFooling>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload: Option<String>,
     },
     /// Динамическая десинхронизация через Lua-движок (как в zapret2).
     /// Позволяет использовать blobs.lua и кастомные скрипты.
@@ -188,6 +230,13 @@ impl Strategy {
                 }
             }
         }
+        // Ошибка в фильтре payload — уже при разборе, а не молчаливо
+        // несовпадающий тип в рантайме.
+        for action in &strategy.actions {
+            if let Some(filter) = action.payload_filter() {
+                validate_payload_filter(filter)?;
+            }
+        }
         Ok(strategy)
     }
 
@@ -227,6 +276,18 @@ impl Strategy {
         server_ttl: Option<u8>,
         port: u16,
     ) -> Result<DesyncPlan, &'static str> {
+        self.to_desync_plan_for_port_with_payload(server_ttl, port, L7Payload::Unknown)
+    }
+
+    /// `to_desync_plan_for_port` с классом payload: фильтры `payload=`
+    /// применяются к действиям новой стратегии (legacy Uz1 своих фильтров
+    /// не имеет и разбирается как раньше).
+    pub fn to_desync_plan_for_port_with_payload(
+        &self,
+        server_ttl: Option<u8>,
+        port: u16,
+        payload: L7Payload,
+    ) -> Result<DesyncPlan, &'static str> {
         if let Some(Action::LegacyUz1 { profile }) = self.actions.first() {
             let plan = crate::uz1_plan::Uz1Plan::parse(profile)
                 .map_err(|_| "Не удалось разобрать аргументы Uz1")?;
@@ -234,7 +295,7 @@ impl Strategy {
                 .tcp_desync_plan(port)
                 .ok_or("Для этого порта в Uz1 нет TCP-действий");
         }
-        self.to_desync_plan(server_ttl)
+        self.to_desync_plan_with_payload(server_ttl, payload)
     }
 
     /// Есть ли у профиля живое действие для этого TCP-порта.
@@ -247,8 +308,44 @@ impl Strategy {
         true
     }
 
-    /// Преобразует действия стратегии в исполняемый `DesyncPlan`.
+    /// Фильтр `payload=` для udp-fake-действия (zapret `udp_fake payload=`).
+    pub fn udp_payload_filter(&self) -> Option<String> {
+        for action in &self.actions {
+            if let Action::UdpFake { payload, .. } = action {
+                if let Some(filter) = payload {
+                    return Some(filter.clone());
+                }
+            }
+        }
+        None
+    }
+
+    /// Сколько TCP-действий отсеяно фильтром `payload=` для этого класса
+    /// payload (для статистики `payload_filtered`).
+    pub fn tcp_actions_filtered(&self, payload: L7Payload) -> usize {
+        self.actions
+            .iter()
+            .filter(|a| {
+                !matches!(a, Action::UdpFake { .. })
+                    && matches!(a.payload_filter(), Some(f) if !payload_matches(f, payload))
+            })
+            .count()
+    }
+
+    /// Преобразует действия стратегии в исполняемый `DesyncPlan` без
+    /// контекста payload: фильтры `payload=` трактуются как `unknown`.
     pub fn to_desync_plan(&self, server_ttl: Option<u8>) -> Result<DesyncPlan, &'static str> {
+        self.to_desync_plan_with_payload(server_ttl, L7Payload::Unknown)
+    }
+
+    /// `to_desync_plan` с классом payload потока: действия, чей фильтр
+    /// `payload=` не совпал с классом, пропускаются (semantics zapret
+    /// `payload=`).
+    pub fn to_desync_plan_with_payload(
+        &self,
+        server_ttl: Option<u8>,
+        payload: L7Payload,
+    ) -> Result<DesyncPlan, &'static str> {
         if self
             .actions
             .iter()
@@ -272,9 +369,16 @@ impl Strategy {
             fake_each_part: false,
         };
         for action in &self.actions {
+            if !payload_allowed(action.payload_filter(), Some(payload)) {
+                // Фильтр payload не совпал с классом потока — действие не
+                // участвует в этой сессии.
+                continue;
+            }
             match action {
                 Action::PassThrough | Action::LegacyUz1 { .. } => {}
-                Action::Fake { repeats, fooling } => {
+                Action::Fake {
+                    repeats, fooling, ..
+                } => {
                     plan.fake = true;
                     plan.fake_repeats = (*repeats).max(1);
                     for f in fooling {
@@ -299,18 +403,18 @@ impl Strategy {
                         plan.fooling.push(mapped);
                     }
                 }
-                Action::Split { positions } => {
+                Action::Split { positions, .. } => {
                     for p in positions {
                         plan.splits.push(map_split_pos(p));
                     }
                 }
-                Action::Disorder { positions } => {
+                Action::Disorder { positions, .. } => {
                     plan.disorder = true;
                     for p in positions {
                         plan.splits.push(map_split_pos(p));
                     }
                 }
-                Action::TlsRecordSplit { offset } => {
+                Action::TlsRecordSplit { offset, .. } => {
                     plan.tls_record_split = Some(*offset);
                 }
                 Action::FakeDs {
@@ -319,6 +423,7 @@ impl Strategy {
                     pattern,
                     repeats,
                     fooling,
+                    ..
                 } => {
                     plan.fake_each_part = true;
                     plan.fake_repeats = (*repeats).max(1);
@@ -350,7 +455,7 @@ impl Strategy {
                         plan.fooling.push(mapped);
                     }
                 }
-                Action::SeqOverlap { bytes, pattern } => {
+                Action::SeqOverlap { bytes, pattern, .. } => {
                     plan.seq_overlap = Some(*bytes);
                     // Образец читается из папки ассетов по имени файла.
                     plan.overlap_pattern = match pattern {
@@ -377,7 +482,10 @@ impl Strategy {
     pub fn udp_fake(&self) -> Option<(u8, Vec<Fooling>)> {
         let mut result = None;
         for action in &self.actions {
-            if let Action::UdpFake { repeats, fooling } = action {
+            if let Action::UdpFake {
+                repeats, fooling, ..
+            } = action
+            {
                 let mapped = fooling
                     .iter()
                     .filter_map(|f| match *f {

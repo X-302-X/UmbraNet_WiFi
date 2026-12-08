@@ -4,7 +4,9 @@
 
 use crate::autohostlist::{failure_kind, AutoHostList};
 use crate::strategy::{Action, Strategy};
-use crate::traffic::application::{inspect_tcp, Evidence};
+use crate::traffic::application::{
+    classify_tcp_payload, classify_udp_payload, inspect_tcp, payload_matches, Evidence,
+};
 use crate::traffic::desync::{apply_desync, Fooling};
 use crate::traffic::filter::{HostList, IpSet};
 use crate::traffic::lua;
@@ -99,6 +101,9 @@ pub struct EngineStats {
     pub tcp_by_address: u64,
     /// UDP-пакетов, отброшенных: адрес не привязан к домену из hostlist.
     pub udp_unbound: u64,
+    /// Пакетов, где фильтр `payload=` отсеял хотя бы одно действие
+    /// (TCP) или не совпал с udp_fake payload-фильтром (UDP).
+    pub payload_filtered: u64,
 }
 
 impl Engine {
@@ -351,12 +356,19 @@ impl Engine {
                     }
                 }
 
+                // Класс payload (zapret `payload=`): фильтры решают,
+                // участвует ли действие в этой сессии.
+                let l7 = classify_tcp_payload(parsed.payload);
+                if self.strategy.tcp_actions_filtered(l7) > 0 {
+                    self.stats.payload_filtered += 1;
+                }
                 // План строится для конкретного порта: профили Uz1 держат
                 // разные действия на разные порты, и единого плана у них нет.
-                let Ok(plan) = self
-                    .strategy
-                    .to_desync_plan_for_port(sttl, parsed.destination_port)
-                else {
+                let Ok(plan) = self.strategy.to_desync_plan_for_port_with_payload(
+                    sttl,
+                    parsed.destination_port,
+                    l7,
+                ) else {
                     return vec![raw.to_vec()];
                 };
                 // Стратегия без единого TCP-действия (например, только udp_fake)
@@ -398,6 +410,14 @@ impl Engine {
                     return vec![raw.to_vec()];
                 }
                 if is_quic_initial(parsed.payload) || is_discord_voice_or_stun(parsed.payload) {
+                    // Фильтр `payload=` у udp_fake: несовпавший класс потока
+                    // (например, STUN при фильтре quic_initial) не фейкаем.
+                    if let Some(filter) = self.strategy.udp_payload_filter() {
+                        if !payload_matches(&filter, classify_udp_payload(parsed.payload)) {
+                            self.stats.payload_filtered += 1;
+                            return vec![raw.to_vec()];
+                        }
+                    }
                     match apply_udp_desync(raw, self.udp_repeats, &self.udp_fooling, &[]) {
                         Ok(packets) => {
                             if packets.len() > 1 {

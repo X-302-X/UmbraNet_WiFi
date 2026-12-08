@@ -858,7 +858,7 @@ pub fn dpi_engine_stats(state: State<'_, StrategyState>) -> Result<String, Strin
         };
         let hosts: Vec<String> = snapshot.hosts.iter().map(|h| quote(h)).collect();
         return Ok(format!(
-            "{{\"running\":{},\"seen\":{},\"tcp_desynced\":{},\"udp_desynced\":{},\"hosts_matched\":{},\"udp_bindings\":{},\"packets_changed\":{},\"uptime_secs\":{},\"hosts\":[{}]}}",
+            "{{\"running\":{},\"seen\":{},\"tcp_desynced\":{},\"udp_desynced\":{},\"hosts_matched\":{},\"udp_bindings\":{},\"packets_changed\":{},\"uptime_secs\":{},\"payload_filtered\":{},\"hosts\":[{}]}}",
             running,
             snapshot.seen,
             snapshot.tcp_desynced,
@@ -867,13 +867,14 @@ pub fn dpi_engine_stats(state: State<'_, StrategyState>) -> Result<String, Strin
             snapshot.udp_bindings,
             snapshot.packets_changed,
             snapshot.uptime_secs,
+            snapshot.payload_filtered,
             hosts.join(",")
         ));
     }
     #[cfg(not(all(windows, target_arch = "x86_64")))]
     {
         let _ = state;
-        Ok("{\"running\":false,\"seen\":0,\"tcp_desynced\":0,\"udp_desynced\":0,\"hosts_matched\":0,\"udp_bindings\":0,\"packets_changed\":0,\"uptime_secs\":0,\"hosts\":[]}".to_string())
+        Ok("{\"running\":false,\"seen\":0,\"tcp_desynced\":0,\"udp_desynced\":0,\"hosts_matched\":0,\"udp_bindings\":0,\"packets_changed\":0,\"uptime_secs\":0,\"payload_filtered\":0,\"hosts\":[]}".to_string())
     }
 }
 

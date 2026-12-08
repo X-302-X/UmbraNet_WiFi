@@ -1,5 +1,10 @@
 //! Ограниченное распознавание HTTP Host и TLS ClientHello SNI без сборки потока.
+//! Плюс классификация типа payload (L7) для фильтров стратегий — семантика
+//! zapret `payload=`: `all`, `known`, отрицание `~`, список через запятую.
 use crate::domain::normalize_domain;
+
+use super::udp_desync::is_quic_initial;
+use super::voice::{inspect_udp, UdpEvidence};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Evidence {
@@ -8,6 +13,169 @@ pub enum Evidence {
     /// Наружное имя ECH не подтверждает внутреннее имя назначения.
     EncryptedClientHello,
     Unknown,
+}
+
+/// Тип L7-payload пакета для фильтров стратегий (`payload=` в zapret).
+///
+/// Имена вариантов в `as_str()` совпадают с типами zapret:
+/// `tls_client_hello`, `http_req`, `quic_initial`, `discord_ip_discovery`,
+/// `stun`, `unknown`, `empty`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum L7Payload {
+    TlsClientHello,
+    HttpReq,
+    QuicInitial,
+    DiscordIpDiscovery,
+    Stun,
+    Unknown,
+    Empty,
+}
+
+impl L7Payload {
+    /// Имя типа в терминах zapret (для фильтров `payload=`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            L7Payload::TlsClientHello => "tls_client_hello",
+            L7Payload::HttpReq => "http_req",
+            L7Payload::QuicInitial => "quic_initial",
+            L7Payload::DiscordIpDiscovery => "discord_ip_discovery",
+            L7Payload::Stun => "stun",
+            L7Payload::Unknown => "unknown",
+            L7Payload::Empty => "empty",
+        }
+    }
+}
+
+/// Классифицирует TCP payload по синтаксису (без сборки потока).
+///
+/// Отличие от [`inspect_tcp`]: здесь важен ТИП пакета, а не имя хоста —
+/// ClientHello без SNI остаётся `tls_client_hello`, даже если доказательства
+/// имени нет. Серверный ServerHello не классифицируется как ClientHello.
+pub fn classify_tcp_payload(payload: &[u8]) -> L7Payload {
+    if payload.is_empty() {
+        return L7Payload::Empty;
+    }
+    // TLS record: content type 22 (handshake), версия 3.x, длина записи >= 4
+    // (вмещает заголовок handshake), тип handshake 1 (client_hello).
+    // Запись может быть неполной (фрагмент ClientHello) — это всё ещё
+    // начало ClientHello.
+    if payload.len() >= 6
+        && payload[0] == 22
+        && payload[1] == 3
+        && payload[2] <= 4
+        && u16::from_be_bytes([payload[3], payload[4]]) >= 4
+        && payload[5] == 1
+    {
+        return L7Payload::TlsClientHello;
+    }
+    if looks_like_http_req(payload) {
+        return L7Payload::HttpReq;
+    }
+    L7Payload::Unknown
+}
+
+/// HTTP-запрос: известный метод + версия HTTP/1.x в первой строке.
+///
+/// Не требует заголовка Host: тип payload не доказывает имя хоста —
+/// это делает [`inspect_tcp`].
+fn looks_like_http_req(payload: &[u8]) -> bool {
+    const METHODS: [&[u8]; 9] = [
+        b"GET ",
+        b"POST ",
+        b"HEAD ",
+        b"PUT ",
+        b"DELETE ",
+        b"OPTIONS ",
+        b"PATCH ",
+        b"TRACE ",
+        b"CONNECT ",
+    ];
+    if !METHODS.iter().any(|m| payload.starts_with(m)) {
+        return false;
+    }
+    // " HTTP/1." — 8 байт; ограничиваем поиск, чтобы не сканировать мусор.
+    payload.windows(8).take(8192).any(|w| w == b" HTTP/1.")
+}
+
+/// Классифицирует UDP payload: QUIC Initial, Discord IP Discovery, STUN.
+pub fn classify_udp_payload(payload: &[u8]) -> L7Payload {
+    if payload.is_empty() {
+        return L7Payload::Empty;
+    }
+    // QUIC long header не пересекается со STUN (у STUN старший байт < 0x40).
+    if is_quic_initial(payload) {
+        return L7Payload::QuicInitial;
+    }
+    match inspect_udp(payload) {
+        UdpEvidence::DiscordIpDiscovery(_) => L7Payload::DiscordIpDiscovery,
+        UdpEvidence::Stun => L7Payload::Stun,
+        UdpEvidence::Unknown => L7Payload::Unknown,
+    }
+}
+
+/// Проверка фильтра `payload=` как в zapret `payload_match_filter`:
+/// список типов через запятую, префикс `~` или `!` отрицает весь список,
+/// `all` — любой payload, `known` — любой кроме `unknown` и `empty`.
+pub fn payload_matches(filter: &str, current: L7Payload) -> bool {
+    let filter = filter.trim();
+    let (negated, list) = if let Some(rest) = filter.strip_prefix('~') {
+        (true, rest)
+    } else if let Some(rest) = filter.strip_prefix('!') {
+        (true, rest)
+    } else {
+        (false, filter)
+    };
+    let hit = list.split(',').any(|item| match item.trim() {
+        "all" => true,
+        "known" => !matches!(current, L7Payload::Unknown | L7Payload::Empty),
+        name => name == current.as_str(),
+    });
+    hit != negated
+}
+
+/// Фильтр разрешает действие?
+///
+/// - Нет фильтра — действие выполняется всегда (поведение до блока 0).
+/// - Есть фильтр, но тип payload неизвестен (`current = None`) — фильтр
+///   не применяется: старые вызовы без классификации не меняют поведение.
+///   Живой движок всегда передаёт классифицированный тип.
+pub fn payload_allowed(filter: Option<&str>, current: Option<L7Payload>) -> bool {
+    match (filter, current) {
+        (None, _) => true,
+        (Some(_), None) => true,
+        (Some(f), Some(cur)) => payload_matches(f, cur),
+    }
+}
+
+/// Валидация фильтра `payload=` при разборе стратегии: ранняя ошибка
+/// вместо молчаливо несовпадающего типа.
+pub fn validate_payload_filter(filter: &str) -> Result<(), String> {
+    const KNOWN: [&str; 9] = [
+        "all",
+        "known",
+        "empty",
+        "unknown",
+        "tls_client_hello",
+        "http_req",
+        "quic_initial",
+        "discord_ip_discovery",
+        "stun",
+    ];
+    let trimmed = filter.trim();
+    let body = trimmed
+        .strip_prefix('~')
+        .or_else(|| trimmed.strip_prefix('!'))
+        .unwrap_or(trimmed);
+    let items: Vec<&str> = body.split(',').map(str::trim).collect();
+    if items.is_empty() || items.iter().any(|item| item.is_empty()) {
+        return Err("Фильтр payload пуст".into());
+    }
+    for item in items {
+        if !KNOWN.contains(&item) {
+            return Err(format!("Неизвестный тип payload в фильтре: {item}"));
+        }
+    }
+    Ok(())
 }
 
 fn word(bytes: &[u8]) -> usize {

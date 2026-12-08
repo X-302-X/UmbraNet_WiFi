@@ -128,7 +128,8 @@ fn strategy_json_parses_desync_actions() {
     assert!(matches!(
         s.actions[1],
         Action::Disorder {
-            positions: ref p
+            positions: ref p,
+            ..
         } if p.contains(&StrategySplitPos::Sld)
     ));
     let _ = StrategyFooling::Md5Sig;
