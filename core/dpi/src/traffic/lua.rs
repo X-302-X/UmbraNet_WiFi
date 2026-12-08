@@ -1,7 +1,7 @@
 use crate::strategy::StrategyFooling;
 use crate::traffic::desync::DesyncError;
 
-/// Lua-desync stub (zapret2 concepts, PR #18202 / manual.en.md).
+/// Lua-desync stub (upstream concepts, PR #18202 / manual.en.md).
 ///
 /// `blob`: name of the script in `lua/` (e.g. "blobs" for `lua/blobs.lua`).
 /// `args`: arguments for `--lua-desync` (order: blob, functions, fooling,

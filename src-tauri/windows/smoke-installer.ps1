@@ -25,7 +25,9 @@ Install-Test
   'core/dpi/driver/WinDivert64.sys', 'core/dpi/driver/LICENSE-WinDivert.txt',
   'core/dpi/driver/NOTICE.txt', 'strtegs_Uz/pass-through.json',
   'strtegs_Uz/discord-voice.json', 'strtegs_Uz/quic-bypass.json',
-  'strtegs_Uz/youtube-discord-ultra.json', 'strtegs_Uz/uz1.json') | ForEach-Object { Require-File $_ }
+  'strtegs_Uz/youtube-discord-ultra.json', 'strtegs_Uz/youtube-ts.json',
+  'strtegs_Uz/youtube-fakedsplit.json', 'strtegs_Uz/youtube-seqovl.json',
+  'strtegs_Uz/uz1.json') | ForEach-Object { Require-File $_ }
 if (Test-Path (Join-Path $install 'core/dpi/defaults/pass-through.json')) { throw 'Duplicate default strategy is present' }
 if (!(Test-Path (Join-Path $install 'logs') -PathType Container)) { throw 'Missing logs directory' }
 $expected = @{
@@ -75,7 +77,7 @@ Require-Appearance
 & (Join-Path $PSScriptRoot 'smoke-full-uninstall.ps1') -Install $install -AppearanceDir $appearanceDir
 # A fresh installation after full removal must not revive prior data.
 Install-Test
-@('strtegs_Uz/pass-through.json', 'strtegs_Uz/discord-voice.json', 'strtegs_Uz/quic-bypass.json', 'strtegs_Uz/youtube-discord-ultra.json', 'strtegs_Uz/uz1.json') | ForEach-Object { Require-File $_ }
+@('strtegs_Uz/pass-through.json', 'strtegs_Uz/discord-voice.json', 'strtegs_Uz/quic-bypass.json', 'strtegs_Uz/youtube-discord-ultra.json', 'strtegs_Uz/youtube-ts.json', 'strtegs_Uz/youtube-fakedsplit.json', 'strtegs_Uz/youtube-seqovl.json', 'strtegs_Uz/uz1.json') | ForEach-Object { Require-File $_ }
 if ((Get-Content -Raw -LiteralPath (Join-Path $install 'strtegs_Uz/quic-bypass.json')) -eq 'user quic strategy') { throw 'Fresh install revived modified QUIC strategy' }
 if ((Get-Content -Raw -LiteralPath (Join-Path $install 'strtegs_Uz/uz1.json')) -eq 'user uz1 strategy') { throw 'Fresh install revived modified Uz1 strategy' }
 if (Test-Path -LiteralPath $appearanceDir) { throw 'Fresh install revived appearance data' }

@@ -1,4 +1,4 @@
--- Адаптированный Lua-скрипт для UmbraNet_WiFi (не «копия» из zapret2)
+-- Адаптированный Lua-скрипт для UmbraNet_WiFi
 -- Использует C-интерфейс nfqws2 (как в manual.en.md) но адаптирован под Rust-движок
 -- Функции: tls_split, ttl_fake, payload_fake (как в PR #18202)
 
@@ -42,7 +42,7 @@ function lua_desync(blob, args, fooling, repeats, payload, raw, outbound, server
     return result
 end
 
--- Помощник для автозагрузки (как в zapret2 blobs.lua)
+-- Помощник для автозагрузки
 function load_blobs()
     -- Загружаем профили (например, "tls", "ttl", "payload")
     -- В реальном коде: `lua_state.load_file("lua/blobs.lua")`

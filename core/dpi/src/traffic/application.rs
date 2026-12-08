@@ -1,6 +1,6 @@
 //! Ограниченное распознавание HTTP Host и TLS ClientHello SNI без сборки потока.
 //! Плюс классификация типа payload (L7) для фильтров стратегий — семантика
-//! zapret `payload=`: `all`, `known`, отрицание `~`, список через запятую.
+//! фильтра `payload=`: `all`, `known`, отрицание `~`, список через запятую.
 use crate::domain::normalize_domain;
 
 use super::udp_desync::is_quic_initial;
@@ -15,9 +15,9 @@ pub enum Evidence {
     Unknown,
 }
 
-/// Тип L7-payload пакета для фильтров стратегий (`payload=` в zapret).
+/// Тип L7-payload пакета для фильтров стратегий (`payload=`).
 ///
-/// Имена вариантов в `as_str()` совпадают с типами zapret:
+/// Имена вариантов в `as_str()` совпадают с эталонными именами типов:
 /// `tls_client_hello`, `http_req`, `quic_initial`, `discord_ip_discovery`,
 /// `stun`, `unknown`, `empty`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,7 +32,7 @@ pub enum L7Payload {
 }
 
 impl L7Payload {
-    /// Имя типа в терминах zapret (для фильтров `payload=`).
+    /// Имя типа (для фильтров `payload=`).
     pub fn as_str(self) -> &'static str {
         match self {
             L7Payload::TlsClientHello => "tls_client_hello",
@@ -113,7 +113,7 @@ pub fn classify_udp_payload(payload: &[u8]) -> L7Payload {
     }
 }
 
-/// Проверка фильтра `payload=` как в zapret `payload_match_filter`:
+/// Проверка фильтра `payload=` по эталонному `payload_match_filter`:
 /// список типов через запятую, префикс `~` или `!` отрицает весь список,
 /// `all` — любой payload, `known` — любой кроме `unknown` и `empty`.
 pub fn payload_matches(filter: &str, current: L7Payload) -> bool {

@@ -193,7 +193,7 @@ fn youtube_and_discord_selection_allows_start() {
 
 #[test]
 fn youtube_fakedsplit_modifies_live_traffic() {
-    // Новая стратегия в формате zapret2: подделка перед каждой частью.
+    // Новая стратегия в новом формате: подделка перед каждой частью.
     let text = std::fs::read_to_string("../../strtegs_Uz/youtube-fakedsplit.json").unwrap();
     let s = Strategy::from_profile_json(&text).expect("стратегия разбирается");
     let mut e = Engine::new(

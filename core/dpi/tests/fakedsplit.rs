@@ -1,4 +1,4 @@
-//! `fakedsplit` из zapret2 (`lua/zapret-antidpi.lua`).
+//! `fakedsplit` из исходного `antidpi.lua`.
 //!
 //! Порядок пакетов: fake1 → real1 → fake1 → fake2 → real2 → fake2.
 //! Подделка идёт вплотную перед каждой настоящей частью, а не только

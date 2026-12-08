@@ -69,14 +69,14 @@ fn without_overlap_segments_are_contiguous() {
     assert_eq!(seq_of(&out[1]) - seq_of(&out[0]), 10);
 }
 
-/// Семантика seqovl из zapret (`lua/zapret-antidpi.lua`, `multisplit`):
+/// Семантика seqovl (исходный `antidpi.lua`, `multisplit`):
 ///
 ///   part = pattern(pat, 1, seqovl) .. part
 ///   send(part, seq = pos_start - 1 - seqovl)
 ///
 /// То есть `seqovl` дописывает образец В НАЧАЛО первого сегмента и сдвигает
 /// его номер на столько же назад. Раньше здесь проверялся другой механизм
-/// (повтор хвоста предыдущего сегмента), и он не соответствовал zapret.
+/// (повтор хвоста предыдущего сегмента), и он не соответствовал эталону.
 #[test]
 fn overlap_prepends_pattern_and_shifts_sequence_back() {
     let raw = build_ipv4_tcp(DATA);
@@ -135,7 +135,7 @@ fn overlap_is_capped() {
         "перекрытие ограничено сверху, а не взято как есть: {}",
         first.len()
     );
-    // Предел не должен мешать штатным значениям zapret (620..681).
+    // Предел не должен мешать штатным значениям (620..681).
     assert!(
         first.len() >= 681,
         "штатный seqovl 681 должен проходить целиком"

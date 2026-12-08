@@ -1,4 +1,4 @@
-//! `tcp_ts=N` из zapret2 (`zapret-lib.lua`, `apply_fooling`).
+//! `tcp_ts=N` (исходный `lib.lua`, `apply_fooling`).
 //!
 //! Находится опция TCP kind 8 (timestamp, длина 10), к первым четырём байтам
 //! её данных прибавляется N. В Flowseal 2.0.0 почти везде `tcp_ts=-600000`:
@@ -121,7 +121,7 @@ fn realistic_magnitude_does_not_underflow() {
 #[test]
 fn packet_without_timestamp_option_is_left_valid() {
     // Нет опции — нечего сдвигать. Пакет обязан остаться целым,
-    // а не испортиться (в zapret просто пишется в лог).
+    // а не испортиться (в эталоне просто пишется в лог).
     let payload = DATA;
     let total = 40 + payload.len();
     let mut raw = vec![0u8; total];

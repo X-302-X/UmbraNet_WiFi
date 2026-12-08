@@ -20,7 +20,7 @@ pub enum DesyncError {
 
 /// Верхний предел перекрытия сегментов.
 ///
-/// В zapret `--dpi-desync-split-seqovl` штатно доходит до 681 (uz1) и 620
+/// В эталонной реализации `--dpi-desync-split-seqovl` штатно доходит до 681 (uz1) и 620
 /// (Flowseal 2.0.0), а ограничение 256 просто срезало перекрытие до
 /// бесполезного огрызка. Предел нужен только как защита от мусора в профиле.
 const MAX_SEQ_OVERLAP: usize = 1500;
@@ -53,7 +53,7 @@ pub enum Fooling {
     BadSeq(i32),
     /// Добавление TCP option 19 (MD5 Signature, 18 байт).
     Md5Sig,
-    /// Прибавление N к значению TCP timestamp (`tcp_ts=N` в zapret2).
+    /// Прибавление N к значению TCP timestamp (`tcp_ts=N`, upstream).
     ///
     /// Это главный fooling в Flowseal 2.0.0: там почти везде стоит
     /// `tcp_ts=-600000`. NegativeN сдвигает timestamp в прошлое, DPI считает
@@ -61,7 +61,7 @@ pub enum Fooling {
     /// уже виденный. Пакет при этом остаётся валидным для сервера.
     ///
     /// Работает только если у пакета есть опция TCP timestamp (kind 8),
-    /// иначе делать нечего — как и в zapret.
+    /// иначе делать нечего — как и в эталоне.
     TcpTs(i32),
 }
 
@@ -82,7 +82,7 @@ pub struct DesyncPlan {
     pub fake_payload: Vec<u8>,
     /// Разбить TLS ClientHello на несколько TLS-записей перед TCP-сегментацией.
     pub tls_record_split: Option<usize>,
-    /// Перекрытие сегментов (`split-seqovl` в терминах zapret): сколько байт
+    /// Перекрытие сегментов (`split-seqovl`): сколько байт
     /// каждого следующего сегмента повторяют хвост предыдущего. Sequence number
     /// при этом НЕ сдвигается — именно повтор данных в перекрытии ломает
     /// склейку у DPI, который собирает поток по номерам последовательности.
@@ -90,11 +90,11 @@ pub struct DesyncPlan {
     /// Образец, подставляемый в перекрытие вместо настоящих байт payload
     /// (`split-seqovl-pattern`). Пусто — перекрываем реальными байтами.
     pub overlap_pattern: Vec<u8>,
-    /// Обнулять IP ID в каждом созданном сегменте (`--ip-id=zero` в zapret).
+    /// Обнулять IP ID в каждом созданном сегменте (`--ip-id=zero`).
     /// Разные ID у сегментов одного потока выдают почерк отправителя; ноль
     /// делает их неотличимыми от обычного трафика.
     pub ip_id_zero: bool,
-    /// `fakedsplit` из zapret2: поддельная копия перед КАЖДОЙ настоящей частью.
+    /// `fakedsplit` (upstream): поддельная копия перед КАЖДОЙ настоящей частью.
     ///
     /// Последовательность: fake1 → real1 → fake1 → fake2 → real2 → fake2.
     /// Настоящие части — разрез payload по `pos`; поддельные повторяют
@@ -107,7 +107,7 @@ pub struct DesyncPlan {
 impl DesyncPlan {
     /// Fooling для НАСТОЯЩИХ частей при `fakedsplit` — пусто.
     ///
-    /// В zapret настоящие части уходят с `fooling = {tcp_ts_up}`, то есть
+    /// В эталоне настоящие части уходят с `fooling = {tcp_ts_up}`, то есть
     /// БЕЗ подмены TTL и без bad_sum: настоящий пакет обязан быть валидным,
     /// иначе соединение не установится. Раньше здесь оставался TTL — и
     /// настоящая часть уходила с подменённым TTL от подделки, чего быть
@@ -136,7 +136,7 @@ impl Default for DesyncPlan {
 }
 
 /// Вычисляет оптимальный TTL для fake-пакета на основе TTL от сервера.
-/// Эвристика как в zapret: определяем исходный TTL (64 / 128 / 255),
+/// Эвристика как в эталоне: определяем исходный TTL (64 / 128 / 255),
 /// считаем число хопов и вычитаем `delta`, зажимая в `[min_ttl, max_ttl]`.
 pub fn auto_ttl(server_ttl: u8, delta: u8, min_ttl: u8, max_ttl: u8) -> u8 {
     let initial: u8 = if server_ttl <= 64 {
@@ -478,13 +478,13 @@ pub fn build_fake_tcp(
 
 /// Сдвигает значение TCP timestamp внутри опций TCP-заголовка.
 ///
-/// Так же, как `apply_fooling` в `zapret-lib.lua`: находится опция kind 8
+/// Так же, как `apply_fooling` в исходном `lib.lua`: находится опция kind 8
 /// (timestamp) длиной 10 байт (2 служебных + 8 данных), и к первым четырём
 /// байтам её данных прибавляется `delta` с переполнением. Вторые четыре
 /// байта (echo reply) не трогаются.
 ///
 /// Возвращает `false`, если опции нет или она битая — тогда применять
-/// нечего, и это не ошибка (в zapret тоже просто пишется в лог).
+/// нечего, и это не ошибка (в эталоне тоже просто пишется в лог).
 fn shift_tcp_timestamp(seg: &mut [u8], ip_len: usize, delta: i32) -> bool {
     let data_off = (seg[ip_len + 12] >> 4) as usize;
     if data_off < 5 {
@@ -529,7 +529,7 @@ fn shift_tcp_timestamp(seg: &mut [u8], ip_len: usize, delta: i32) -> bool {
 
 /// Заполняет `len` байт циклическим повтором образца.
 ///
-/// Так же работает `pattern()` в zapret: образец повторяется с начала,
+/// Так же работает `pattern()` в эталоне: образец повторяется с начала,
 /// независимо от смещения в потоке.
 fn fill_pattern(pattern: &[u8], len: usize) -> Vec<u8> {
     if len == 0 {
@@ -614,7 +614,7 @@ fn build_segment(
     seg
 }
 
-/// `fakedsplit` из zapret2 (`lua/zapret-antidpi.lua`).
+/// `fakedsplit` из исходного `antidpi.lua`.
 ///
 /// Порядок: fake1 → real1 → fake1 → fake2 → real2 → fake2, где real1/real2 —
 /// разрез payload по первой позиции из `plan.splits`, а fake1/fake2 —
@@ -638,11 +638,11 @@ fn build_fakedsplit(
         return None;
     }
 
-    // Кусок для подделки: если задан образец — он, иначе как в zapret нули.
+    // Кусок для подделки: если задан образец — он, иначе как в эталоне нули.
     let fake_bytes = fill_pattern(&plan.overlap_pattern, payload.len());
     let tail_ff = plan.fake_payload.is_empty();
     let fake_filler: Vec<u8> = if tail_ff {
-        // Как в zapret (`fakepat = "\0"` по умолчанию).
+        // Как в эталоне (`fakepat = "\0"` по умолчанию).
         vec![0u8; payload.len()]
     } else {
         fill_pattern(&plan.fake_payload, payload.len())
@@ -813,8 +813,8 @@ pub fn apply_desync(raw: &[u8], plan: &DesyncPlan) -> Result<Vec<Vec<u8>>, Desyn
         .chain(std::iter::once(working_payload.len()))
         .collect();
 
-    // Семантика seqovl как в zapret (проверено по zapret2,
-    // `lua/zapret-antidpi.lua`, функция `multisplit`):
+    // Семантика seqovl как в эталоне (проверено по исходному
+    // `antidpi.lua`, функция `multisplit`):
     //
     //   `seqovl` уменьшает sequence number ПЕРВОГО сегмента на N и добавляет
     //   N байт образца В НАЧАЛО этого сегмента. Остальные сегменты идут как
@@ -828,7 +828,7 @@ pub fn apply_desync(raw: &[u8], plan: &DesyncPlan) -> Result<Vec<Vec<u8>>, Desyn
     // главное — сдвиг потока назад, из-за которого DPI склеивает данные
     // неверно — не происходило вовсе.
     //
-    // Если образец не задан, zapret заполняет перекрытие нулями.
+    // Если образец не задан, эталон заполняет перекрытие нулями.
     let overlap = plan.seq_overlap.unwrap_or(0).min(MAX_SEQ_OVERLAP);
 
     for (idx, &end) in boundaries.iter().enumerate() {

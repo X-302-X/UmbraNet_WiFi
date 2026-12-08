@@ -49,7 +49,7 @@ fn parses_original_sections_without_losing_order_or_duplicate_fake_tls() {
     assert_eq!(c.fake_tls, [Asset::Stun, Asset::MaxTls]);
     assert_eq!(c.fake_http, [Asset::MaxTls]);
     // We deliberately return both. Precedence and fake-tls duplicate behaviour
-    // must not be guessed from similarly named Zapret flags.
+    // must not be guessed from similarly named upstream flags.
     assert_eq!(plan.matching_sections(Protocol::Tcp, 443), [1, 2]);
     assert_eq!(plan.matching_sections(Protocol::Tcp, 80), [2]);
     assert_eq!(plan.matching_sections(Protocol::Udp, 443), [0]);

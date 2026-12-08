@@ -1,6 +1,6 @@
 //! Блок 0: L7-классификация payload и фильтры `payload=` стратегий.
 //!
-//! Семантика zapret `payload=`: список типов через запятую, `all`,
+//! Семантика `payload=`: список типов через запятую, `all`,
 //! `known`, отрицание `~`/`!`. Классы: `tls_client_hello`, `http_req`,
 //! `quic_initial`, `discord_ip_discovery`, `stun`, `unknown`, `empty`.
 
@@ -156,7 +156,7 @@ fn filter_negation_with_tilde_and_bang() {
         L7Payload::TlsClientHello
     ));
     assert!(payload_matches("~tls_client_hello", L7Payload::HttpReq));
-    // `!` — альтернативный префикс (совместимость с написанием вне zapret).
+    // `!` — альтернативный префикс (совместимость с альтернативным написанием).
     assert!(!payload_matches(
         "!tls_client_hello",
         L7Payload::TlsClientHello

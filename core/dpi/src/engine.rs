@@ -322,7 +322,7 @@ impl Engine {
 
                 let sttl = self.server_ttl.get(&dst_ip).copied();
 
-                // --- Lua-десинхронизация (zapret2, PR #18202) ---
+                // --- Lua-десинхронизация (upstream, PR #18202) ---
                 let lua_action = self.strategy.actions.iter().find_map(|a| {
                     if let Action::LuaDesync {
                         blob,
@@ -339,7 +339,7 @@ impl Engine {
                 });
 
                 if let Some((blob, args, fooling, repeats, payload)) = lua_action {
-                    // Вызов Lua-движка (как в zapret2 manual.en.md)
+                    // Вызов Lua-движка (по документации upstream)
                     match lua::execute_desync(
                         blob, args, fooling, repeats, payload, raw, outbound, sttl,
                     ) {
@@ -356,7 +356,7 @@ impl Engine {
                     }
                 }
 
-                // Класс payload (zapret `payload=`): фильтры решают,
+                // Класс payload (фильтр `payload=`): фильтры решают,
                 // участвует ли действие в этой сессии.
                 let l7 = classify_tcp_payload(parsed.payload);
                 if self.strategy.tcp_actions_filtered(l7) > 0 {

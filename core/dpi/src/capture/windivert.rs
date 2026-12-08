@@ -17,10 +17,10 @@ const MAX_PACKET: usize = 40 + 65_535;
 const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: u32 = 0x0000_0100;
 const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
 
-/// Patched WinDivert.dll version used by zapret2 (PR #18202).
+/// Patched WinDivert.dll version used by the upstream engine (PR #18202).
 /// The engine loads WinDivert.dll directly (no `winws2` crate);
 /// this constant only documents which patched build is expected.
-pub const WINDIVERT_PATCH_VERSION: &str = "v2.2.2-zapret2";
+pub const WINDIVERT_PATCH_VERSION: &str = "v2.2.2-custom";
 
 pub use super::address::WinDivertAddress;
 

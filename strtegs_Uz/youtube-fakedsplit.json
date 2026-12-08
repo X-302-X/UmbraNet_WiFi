@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "youtube-fakedsplit",
-  "name": "YouTube (fakedsplit из zapret2)",
+  "name": "YouTube (fakedsplit)",
   "actions": [
     { "fake_ds": {
         "positions": [{ "offset": 1 }, "sld"],

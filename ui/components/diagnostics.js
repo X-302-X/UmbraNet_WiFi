@@ -186,7 +186,7 @@
   }
   loopbackStart.addEventListener("click", async () => {
     if (!ready || !probeReady || submitting || probeSubmitting || state?.busy || probe?.phase === "running" || probe?.blocked) return;
-    if (!window.confirm("Активная локальная проверка перехватит TCP к собственному тестовому порту и передаст исходные пакеты и адреса обратно в WinDivert. Сам WinDivert может пересчитать контрольные суммы. Другая локальная программа тоже может подключиться к этому порту; возможна потеря пакетов. Может запуститься общий WinDivert, который тест не останавливает. Сохраните работу и закройте Zapret и другие программы WinDivert. Продолжить?")) return;
+    if (!window.confirm("Активная локальная проверка перехватит TCP к собственному тестовому порту и передаст исходные пакеты и адреса обратно в WinDivert. Сам WinDivert может пересчитать контрольные суммы. Другая локальная программа тоже может подключиться к этому порту; возможна потеря пакетов. Может запуститься общий WinDivert, который тест не останавливает. Сохраните работу и закройте другие программы, использующие WinDivert. Продолжить?")) return;
     probeSubmitting = true; controls(); window.dispatchEvent(new Event("umbra-diagnostic-busy"));
     window.umbraJournal?.add("system", "Пользователь запустил локальную проверку возврата пакетов.");
     const sequence = ++probeSequence; probeApplied = sequence;

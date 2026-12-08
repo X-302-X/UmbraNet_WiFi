@@ -5,7 +5,7 @@ use crate::traffic::desync::{auto_ttl, DesyncPlan, Fooling, SplitPos};
 use serde::{Deserialize, Serialize};
 
 impl Action {
-    /// Фильтр `payload=` этого действия (zapret `payload=`), если задан.
+    /// Фильтр `payload=` этого действия, если задан.
     ///
     /// У `LuaDesync` поле `payload` — это байты кастомного payload, а не
     /// фильтр, поэтому там возвращается `None`.
@@ -86,7 +86,7 @@ pub enum StrategyFooling {
     /// `tcp_ts=N`: прибавление N к TCP timestamp.
     /// В Flowseal 2.0.0 основной метод fooling, обычно `tcp_ts=-600000`.
     TcpTs(i32),
-    /// Использование Lua-блоба для десинхронизации (как в zapret2).
+    /// Использование Lua-блоба для десинхронизации (как в upstream).
     /// blob: имя файла в папке `lua/` (без .lua)
     /// args: аргументы для --lua-desync (порядок: блоб, функции, фулинг, повторения, payload)
     /// fooling: дополнительные методы фулинга (если не указаны в args)
@@ -114,7 +114,7 @@ pub enum Action {
         repeats: u8,
         #[serde(default)]
         fooling: Vec<StrategyFooling>,
-        /// Фильтр типов payload (zapret `payload=`): действует только когда
+        /// Фильтр типов payload (`payload=`): действует только когда
         /// классифицированный тип пакета входит в список. Нет поля —
         /// действие выполняется для любого типа (поведение без фильтра).
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -156,7 +156,7 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         payload: Option<String>,
     },
-    /// `fakedsplit` из zapret2: подделка перед каждой настоящей частью.
+    /// `fakedsplit` (upstream-формат): подделка перед каждой настоящей частью.
     ///
     /// Порядок: fake1 → real1 → fake1 → fake2 → real2 → fake2.
     /// `pos` — точка разреза (как в `Split`), `bytes` — seqovl,
@@ -174,7 +174,7 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         payload: Option<String>,
     },
-    /// Динамическая десинхронизация через Lua-движок (как в zapret2).
+    /// Динамическая десинхронизация через Lua-движок (как в upstream).
     /// Позволяет использовать blobs.lua и кастомные скрипты.
     LuaDesync {
         blob: String,
@@ -308,7 +308,7 @@ impl Strategy {
         true
     }
 
-    /// Фильтр `payload=` для udp-fake-действия (zapret `udp_fake payload=`).
+    /// Фильтр `payload=` для udp-fake-действия (`udp_fake payload=`).
     pub fn udp_payload_filter(&self) -> Option<String> {
         for action in &self.actions {
             if let Action::UdpFake { payload, .. } = action {
@@ -339,7 +339,7 @@ impl Strategy {
     }
 
     /// `to_desync_plan` с классом payload потока: действия, чей фильтр
-    /// `payload=` не совпал с классом, пропускаются (semantics zapret
+    /// `payload=` не совпал с классом, пропускаются (семантика
     /// `payload=`).
     pub fn to_desync_plan_with_payload(
         &self,
@@ -501,7 +501,7 @@ impl Strategy {
                     .collect();
                 result = Some(((*repeats).max(1), mapped));
             }
-            // UDP-путь для Lua-десинхронизации (zapret2, PR #18202).
+            // UDP-путь для Lua-десинхронизации (upstream, PR #18202).
             if let Action::LuaDesync { repeats, .. } = action {
                 result = Some(((*repeats).max(1), vec![Fooling::Ttl(1)]));
             }
