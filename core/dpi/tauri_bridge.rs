@@ -514,6 +514,15 @@ pub async fn dpi_engine_start(
                 Err(error) => return Err(error.clone()),
             };
             let plan = store.prepare_selected_session(profiles)?;
+            // «Медленный режим YouTube»: wssize только для googlevideo.com,
+            // включается переключателем в настройках (dpi-settings.json).
+            let plan = if crate::dpi_settings::slow_youtube_enabled() {
+                plan.with_wssize_scope(Some(umbranet_dpi::traffic::filter::HostList::from_lines([
+                    "googlevideo.com",
+                ])))
+            } else {
+                plan
+            };
             plan.check_known_limits()?;
             let id = plan.strategy().id.clone();
             let paths = AppPaths::new(&app_root()?);

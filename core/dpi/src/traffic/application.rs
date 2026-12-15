@@ -19,7 +19,7 @@ pub enum Evidence {
 ///
 /// Имена вариантов в `as_str()` совпадают с эталонными именами типов:
 /// `tls_client_hello`, `http_req`, `quic_initial`, `discord_ip_discovery`,
-/// `stun`, `unknown`, `empty`.
+/// `stun`, `wireguard`, `unknown`, `empty`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum L7Payload {
     TlsClientHello,
@@ -27,6 +27,8 @@ pub enum L7Payload {
     QuicInitial,
     DiscordIpDiscovery,
     Stun,
+    /// Любое распознанное сообщение WireGuard (zapret2, `filter-l7=wireguard`).
+    WireGuard,
     Unknown,
     Empty,
 }
@@ -40,6 +42,7 @@ impl L7Payload {
             L7Payload::QuicInitial => "quic_initial",
             L7Payload::DiscordIpDiscovery => "discord_ip_discovery",
             L7Payload::Stun => "stun",
+            L7Payload::WireGuard => "wireguard",
             L7Payload::Unknown => "unknown",
             L7Payload::Empty => "empty",
         }
@@ -106,6 +109,9 @@ pub fn classify_udp_payload(payload: &[u8]) -> L7Payload {
     if is_quic_initial(payload) {
         return L7Payload::QuicInitial;
     }
+    if super::wireguard::is_wireguard_message(payload) {
+        return L7Payload::WireGuard;
+    }
     match inspect_udp(payload) {
         UdpEvidence::DiscordIpDiscovery(_) => L7Payload::DiscordIpDiscovery,
         UdpEvidence::Stun => L7Payload::Stun,
@@ -150,7 +156,7 @@ pub fn payload_allowed(filter: Option<&str>, current: Option<L7Payload>) -> bool
 /// Валидация фильтра `payload=` при разборе стратегии: ранняя ошибка
 /// вместо молчаливо несовпадающего типа.
 pub fn validate_payload_filter(filter: &str) -> Result<(), String> {
-    const KNOWN: [&str; 9] = [
+    const KNOWN: [&str; 10] = [
         "all",
         "known",
         "empty",
@@ -160,6 +166,7 @@ pub fn validate_payload_filter(filter: &str) -> Result<(), String> {
         "quic_initial",
         "discord_ip_discovery",
         "stun",
+        "wireguard",
     ];
     let trimmed = filter.trim();
     let body = trimmed
