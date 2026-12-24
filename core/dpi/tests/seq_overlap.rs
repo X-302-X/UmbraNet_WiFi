@@ -37,6 +37,9 @@ fn plan(splits: Vec<SplitPos>, overlap: Option<usize>, pattern: Vec<u8>) -> Desy
         overlap_pattern: pattern,
         ip_id_zero: false,
         fake_each_part: false,
+        fake_each_part_reversed: false,
+        host_fake_split: None,
+            tls_sni: None,
     }
 }
 

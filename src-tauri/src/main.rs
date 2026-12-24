@@ -7,6 +7,7 @@ mod dpi_bridge;
 mod system;
 
 mod appearance;
+mod dpi_settings;
 mod journal;
 use std::sync::atomic::Ordering;
 use tauri::Manager;
@@ -81,11 +82,14 @@ fn main() {
             dpi_bridge::dpi_engine_stop,
             dpi_bridge::dpi_engine_stats,
             dpi_bridge::dpi_autohostlist_clear,
+            dpi_bridge::dpi_strategy_probe,
             admin_status,
             running_processes,
             appearance::appearance_load,
             appearance::appearance_save,
-            appearance::appearance_migrate
+            appearance::appearance_migrate,
+            dpi_settings::dpi_slow_youtube_get,
+            dpi_settings::dpi_slow_youtube_set
         ])
         .run(tauri::generate_context!())
         .expect("Не удалось запустить UmbraNet_WiFi");

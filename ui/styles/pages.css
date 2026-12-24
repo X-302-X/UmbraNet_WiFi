@@ -296,3 +296,7 @@
 .journal-dialog-actions span { color: var(--muted); font-size: 11px; }
 .journal-report { width: 100%; height: min(48vh, 360px); min-height: 120px; resize: vertical; font-family: ui-monospace, monospace; font-size: 11px; line-height: 1.45; user-select: text; -webkit-user-select: text; }
 @container (max-width: 550px) { .journal-row { gap: 6px; } .journal-toolbar #journal-filter { flex-basis: 140px; } }
+.probe-results { margin-top: 8px; display: grid; gap: 4px; }
+.probe-row { display: flex; justify-content: space-between; gap: 12px; font-size: calc(11px * var(--font-scale, 1)); color: var(--muted); font-variant-numeric: tabular-nums; }
+.probe-ok .probe-meta { color: #8fe4c5; }
+.probe-fail .probe-meta { color: #ed5969; }

@@ -18,14 +18,9 @@
   CreateDirectory "$INSTDIR\logs"
   IfErrors 0 +2
     Abort "Cannot create application directories."
-  !insertmacro UMBRA_INSTALL_STRATEGY "pass" "pass-through.json"
-  !insertmacro UMBRA_INSTALL_STRATEGY "voice" "discord-voice.json"
-  !insertmacro UMBRA_INSTALL_STRATEGY "quic" "quic-bypass.json"
-  !insertmacro UMBRA_INSTALL_STRATEGY "yt" "youtube-discord-ultra.json"
-  !insertmacro UMBRA_INSTALL_STRATEGY "yts" "youtube-ts.json"
-  !insertmacro UMBRA_INSTALL_STRATEGY "yfd" "youtube-fakedsplit.json"
-  !insertmacro UMBRA_INSTALL_STRATEGY "yso" "youtube-seqovl.json"
-  !insertmacro UMBRA_INSTALL_STRATEGY "uz1" "uz1.json"
+  ; Единственная зашитая стратегия — uz1-next (UX: «выбери сервисы → Старт»).
+  ; Остальные живут только в репозитории (резерв и тесты), не в установщике.
+  !insertmacro UMBRA_INSTALL_STRATEGY "uz1next" "uz1-next.json"
   SetOutPath "$INSTDIR"
 !macroend
 

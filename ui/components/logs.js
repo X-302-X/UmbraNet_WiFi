@@ -173,12 +173,16 @@
       `доменов ${d.hosts_matched || 0}`,
       `по адресу ${d.tcp_by_address || 0}`,
       `привязок ${d.udp_bindings || 0}`,
+      `quic ${d.quic_sni_matched || 0}`,
+      `отфильтровано ${d.payload_filtered || 0}`,
     ].join(" · ");
+    const armed = d.strategy ? ` · стратегия ${d.strategy}` : "";
     const hosts = Array.isArray(d.hosts) ? d.hosts.filter(Boolean) : [];
     const head =
       `${STATS_TEXT} ${clock(Date.now())} · ` +
       counters.join(" · ") +
-      ` · работает ${uptimeText(d.uptime_secs)}`;
+      ` · работает ${uptimeText(d.uptime_secs)}` +
+      armed;
     const tail = `пропущено: ${skip} · ${extras}` +
       (hosts.length ? ` · совпали: ${hosts.slice(0, 6).join(", ")}${hosts.length > 6 ? "…" : ""}` : "");
     return [head, tail];
@@ -190,13 +194,17 @@
       ([key, label]) => `${label} ${d[key] || 0} (+${delta(d[key], prev?.[key])})`
     );
     const skip = SKIP_FIELDS.map(([key, label]) => `${label} ${d[key] || 0}`).join(", ");
+    const armed = d.strategy ? ` · стратегия ${d.strategy}` : "";
     return (
       `${STATS_TEXT} ${clock(Date.now())} · ${counters.join(" · ")}` +
       ` · работает ${uptimeText(d.uptime_secs)}` +
+      armed +
       ` · пропущено: ${skip}` +
       ` · доменов ${d.hosts_matched || 0}` +
       ` · по адресу ${d.tcp_by_address || 0}` +
-      ` · привязок ${d.udp_bindings || 0}`
+      ` · привязок ${d.udp_bindings || 0}` +
+      ` · quic ${d.quic_sni_matched || 0}` +
+      ` · отфильтровано ${d.payload_filtered || 0}`
     );
   }
 

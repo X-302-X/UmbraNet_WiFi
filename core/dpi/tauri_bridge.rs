@@ -514,6 +514,15 @@ pub async fn dpi_engine_start(
                 Err(error) => return Err(error.clone()),
             };
             let plan = store.prepare_selected_session(profiles)?;
+            // «Медленный режим YouTube»: wssize только для googlevideo.com,
+            // включается переключателем в настройках (dpi-settings.json).
+            let plan = if crate::dpi_settings::slow_youtube_enabled() {
+                plan.with_wssize_scope(Some(umbranet_dpi::traffic::filter::HostList::from_lines([
+                    "googlevideo.com",
+                ])))
+            } else {
+                plan
+            };
             plan.check_known_limits()?;
             let id = plan.strategy().id.clone();
             let paths = AppPaths::new(&app_root()?);
@@ -849,6 +858,7 @@ pub fn dpi_engine_stats(state: State<'_, StrategyState>) -> Result<String, Strin
     {
         let inner = state.try_lock()?;
         let running = inner.running_id.is_some();
+        let armed = opt(&inner.running_id);
         let snapshot = match &inner.live_stats {
             Some(shared) => shared
                 .lock()
@@ -858,7 +868,7 @@ pub fn dpi_engine_stats(state: State<'_, StrategyState>) -> Result<String, Strin
         };
         let hosts: Vec<String> = snapshot.hosts.iter().map(|h| quote(h)).collect();
         return Ok(format!(
-            "{{\"running\":{},\"seen\":{},\"tcp_desynced\":{},\"udp_desynced\":{},\"hosts_matched\":{},\"udp_bindings\":{},\"packets_changed\":{},\"uptime_secs\":{},\"payload_filtered\":{},\"hosts\":[{}]}}",
+            "{{\"running\":{},\"seen\":{},\"tcp_desynced\":{},\"udp_desynced\":{},\"hosts_matched\":{},\"udp_bindings\":{},\"packets_changed\":{},\"uptime_secs\":{},\"payload_filtered\":{},\"tcp_no_host\":{},\"tcp_host_miss\":{},\"tcp_by_address\":{},\"udp_unbound\":{},\"quic_sni_matched\":{},\"quic_sni_miss\":{},\"quic_flows_full\":{},\"strategy\":{},\"hosts\":[{}]}}",
             running,
             snapshot.seen,
             snapshot.tcp_desynced,
@@ -868,13 +878,119 @@ pub fn dpi_engine_stats(state: State<'_, StrategyState>) -> Result<String, Strin
             snapshot.packets_changed,
             snapshot.uptime_secs,
             snapshot.payload_filtered,
+            snapshot.tcp_no_host,
+            snapshot.tcp_host_miss,
+            snapshot.tcp_by_address,
+            snapshot.udp_unbound,
+            snapshot.quic_sni_matched,
+            snapshot.quic_sni_miss,
+            snapshot.quic_flows_full,
+            armed,
             hosts.join(",")
         ));
     }
     #[cfg(not(all(windows, target_arch = "x86_64")))]
     {
         let _ = state;
-        Ok("{\"running\":false,\"seen\":0,\"tcp_desynced\":0,\"udp_desynced\":0,\"hosts_matched\":0,\"udp_bindings\":0,\"packets_changed\":0,\"uptime_secs\":0,\"payload_filtered\":0,\"hosts\":[]}".to_string())
+        Ok("{\"running\":false,\"seen\":0,\"tcp_desynced\":0,\"udp_desynced\":0,\"hosts_matched\":0,\"udp_bindings\":0,\"packets_changed\":0,\"uptime_secs\":0,\"payload_filtered\":0,\"tcp_no_host\":0,\"tcp_host_miss\":0,\"tcp_by_address\":0,\"udp_unbound\":0,\"quic_sni_matched\":0,\"quic_sni_miss\":0,\"quic_flows_full\":0,\"strategy\":null,\"hosts\":[]}".to_string())
+    }
+}
+
+/// Проверка работоспособности выбранной стратегии: настоящие HTTPS-запросы
+/// мимо системного прокси (curl --noproxy '*') через запущенный движок.
+/// При выключенном движке — ошибка: замер измеряет стратегию, а не «интернет».
+#[tauri::command]
+pub fn dpi_strategy_probe(state: State<'_, StrategyState>) -> Result<String, String> {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        {
+            let inner = state.try_lock()?;
+            if inner.running_id.is_none() {
+                return Err(
+                    "Сначала запустите DPI: проверка измеряет стратегию, а не интернет".into(),
+                );
+            }
+        }
+        const TARGETS: [&str; 3] = [
+            "https://www.youtube.com/",
+            "https://i.ytimg.com/",
+            "https://googlevideo.com/",
+        ];
+        // Три curl.exe независимы — запускаем параллельно: суммарное время
+        // проверки ~10 с вместо до 30 при последовательном обходе.
+        fn probe_one(url: &str) -> serde_json::Value {
+            let output = std::process::Command::new("curl.exe")
+                .args([
+                    "--noproxy", "*", "-sS", "-m", "10", "-o", "NUL",
+                    "-w", "%{http_code} %{time_total}", url,
+                ])
+                .output();
+            match output {
+                Ok(out) => {
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    let mut parts = stdout.split_whitespace();
+                    let code = parts.next().unwrap_or("000").to_string();
+                    let seconds = parts
+                        .next()
+                        .and_then(|value| value.parse::<f64>().ok())
+                        .unwrap_or(0.0);
+                    let stderr: String = String::from_utf8_lossy(&out.stderr)
+                        .trim()
+                        .chars()
+                        .take(200)
+                        .collect();
+                    serde_json::json!({
+                        "url": url,
+                        "ok": out.status.success(),
+                        "http_code": code,
+                        "millis": (seconds * 1000.0).round() as u64,
+                        "curl_code": out.status.code().unwrap_or(-1),
+                        "error": stderr,
+                    })
+                }
+                Err(error) => serde_json::json!({
+                    "url": url,
+                    "ok": false,
+                    "http_code": "000",
+                    "millis": 0,
+                    "curl_code": -1,
+                    "error": format!("curl не найден: {error}"),
+                }),
+            }
+        }
+        let handles: Vec<std::thread::JoinHandle<serde_json::Value>> = TARGETS
+            .iter()
+            .map(|url| {
+                let url = url.to_string();
+                std::thread::spawn(move || probe_one(&url))
+            })
+            .collect();
+        let mut rows = Vec::with_capacity(TARGETS.len());
+        for (index, handle) in handles.into_iter().enumerate() {
+            // Порядок строк фиксированный: youtube, i.ytimg, googlevideo.
+            match handle.join() {
+                Ok(row) => rows.push(row),
+                Err(_) => rows.push(serde_json::json!({
+                    "url": TARGETS[index],
+                    "ok": false,
+                    "http_code": "000",
+                    "millis": 0,
+                    "curl_code": -1,
+                    "error": "поток проверки завершился с паникой",
+                })),
+            }
+        }
+        return Ok(serde_json::json!({
+            "proxy": "bypassed",
+            "engine_running": true,
+            "targets": rows,
+        })
+        .to_string());
+    }
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    {
+        let _ = state;
+        Err("Проверка доступна только в Windows x64".into())
     }
 }
 

@@ -19,6 +19,8 @@
   <script defer src="components/dispatcher.js"></script>
   <script defer src="components/dpi-targets.js"></script>
   <script defer src="components/dpi-strategies.js"></script>
+  <script defer src="components/dpi-probe.js"></script>
+  <script defer src="components/dpi-settings.js"></script>
   <script defer src="components/about.js"></script>
   <script defer src="components/diagnostics.js"></script>
 </head>
@@ -98,6 +100,8 @@
             <h3>✦ Стратегия DPI</h3>
             <div id="main-strategy-list" class="picker-list" role="listbox" aria-label="Стратегии из библиотеки"><p class="hint">Чтение стратегий…</p></div>
             <p id="main-strategy-status" class="hint" role="status" aria-live="polite" hidden></p>
+            <div class="button-row"><button class="action" id="strategy-probe" type="button">Проверить</button></div>
+            <div class="probe-results" id="strategy-probe-results" role="status" aria-live="polite" hidden></div>
           </div>
         </aside>
       </div>
@@ -160,6 +164,7 @@
     <section class="page" id="settings" aria-labelledby="settings-title" hidden>
       <p class="eyebrow">UMBRA / НАСТРОЙКИ</p><h1 id="settings-title">Сделай пространство своим</h1><p class="subtitle">Поведение приложения и персонализация.</p>
       <div class="panel card spaced"><h3>⚡ Поведение</h3><p class="hint">Эти настройки появятся после подключения ядра.</p><div class="disabled-row"><span>Режим разработчика</span><button class="toggle" type="button" disabled aria-label="Режим разработчика"><span></span></button></div><div class="disabled-row"><span>Запускать при включении Windows</span><button class="toggle" type="button" disabled aria-label="Автозапуск"><span></span></button></div></div>
+      <div class="panel card spaced" id="dpi-settings-panel"><h3>DPI</h3><p class="hint">Настройки движка обхода DPI.</p><div class="settings-row"><div><h4>Медленный режим YouTube</h4><p>Занижает TCP-окно на видеопотоках googlevideo.com (как «YouTube WS» в Flowseal): соединение медленнее, но поток реже обрывается провайдером. Помогает, когда YouTube не грузится совсем; в обычной ситуации держите выключенным.</p></div><button class="toggle" id="slow-youtube-toggle" type="button" aria-pressed="false" aria-label="Медленный режим YouTube"><span></span></button></div><p class="hint" id="slow-youtube-status" role="status"></p></div>
       <div class="panel card spaced"><h3>🛟 Надёжность VPN и автозамена</h3><p class="hint">Проверка сервера, резерв и правила при недоступности выхода пока не подключены.</p><label>HTTPS-проверка сервера<input class="field" placeholder="https://…" disabled></label><div class="disabled-row"><span>Автоматически заменять недоступный сервер</span><button class="toggle" type="button" disabled aria-label="Автозамена сервера"><span></span></button></div><div class="input-row"><label>Режим автозамены<select class="field" disabled><option>Недоступно</option></select></label><label>Реакция на сбой<select class="field" disabled><option>Недоступно</option></select></label></div></div>
       <div class="appearance-section" id="appearance"><div class="appearance-heading"><div><p class="eyebrow">ПЕРСОНАЛИЗАЦИЯ</p><h2>Внешний вид</h2><p class="subtitle">Изменения применяются сразу и сохраняются автоматически.</p><p id="appearance-save-status" class="hint" role="status" hidden></p></div></div>
         <div class="preset-control setting-control"><label for="preset-trigger">Пресет оформления</label><div class="animation-select" id="preset-select"><button type="button" class="field animation-select-trigger" id="preset-trigger" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="preset-options"><span id="preset-current">Обычное оформление</span><span aria-hidden="true">⌄</span></button><div class="animation-options" id="preset-options" role="listbox" aria-label="Пресет оформления" hidden><button type="button" role="option" data-preset="normal" aria-selected="true" tabindex="-1">Обычное оформление</button><button type="button" role="option" data-preset="watcher" aria-selected="false" tabindex="-1">👁 Do you see me?</button></div></div><p class="hint preset-hint">При возврате к обычному оформлению прежние настройки сохранятся.</p></div>

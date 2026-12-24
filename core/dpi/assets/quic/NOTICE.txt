@@ -1,0 +1,14 @@
+Каталог assets/quic — встроенные фейковые QUIC Initial (ClientHello) шаблоны.
+
+Файлы quic_initial_*.bin — те же шаблоны, что поставляются в составе публичной
+сборки zapret-discord-youtube (Flowseal), папка bin/, вместе с её lua/blobs.lua
+(алиасы quic_google, quic_rutube и т.д.). Имена в движке принимаются как полным
+именем файла без расширения (quic_initial_www_google_com), так и алиасами
+Flowseal (quic_google, quic_google2, ...).
+
+quic_initial_www_google_com.bin побайтно совпадает с шаблоном, который ранее
+поставлялся с UmbraNet (tests/fixtures/uz1, см. NOTICE там).
+
+Шаблоны содержат чужой ClientHello с именем соответствующего сайта и используются
+только как поддельное содержимое UDP-пакетов в схемах обхода. Они не являются
+захваченным трафиком пользователя и не содержат данных пользователя.
