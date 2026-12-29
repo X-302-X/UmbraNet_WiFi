@@ -73,6 +73,9 @@ fn desync_multisplit_disorder_and_fake_work() {
         fake_each_part_reversed: false,
         host_fake_split: None,
             tls_sni: None,
+            multidisorder: false,
+            tls_mod: None,
+            tcpseg: None,
     };
 
     let packets = apply_desync(&raw, &plan).expect("desync should succeed");

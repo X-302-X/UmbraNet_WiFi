@@ -69,6 +69,11 @@ function lua_desync(blob, args, fooling, repeats, payload, raw, outbound, server
             plan.disorder = true
             plan.splits[#plan.splits + 1] = "sld"
             touched = true
+        elseif arg == "multidisorder" then
+            plan.multidisorder = true
+            plan.disorder = true
+            plan.splits[#plan.splits + 1] = "sld"
+            touched = true
         elseif arg == "fakeeachpart" or arg == "fakedsplit" then
             plan.fake_each_part = true
             touched = true
@@ -89,6 +94,25 @@ function lua_desync(blob, args, fooling, repeats, payload, raw, outbound, server
             elseif key == "disorder" then
                 plan.disorder = true
                 add_host_splits(plan, value)
+                touched = true
+            elseif key == "multidisorder" then
+                plan.multidisorder = true
+                plan.disorder = true
+                add_host_splits(plan, value)
+                touched = true
+            elseif key == "tls_mod" then
+                local tm = {}
+                for _, token in ipairs(split_csv(value)) do
+                    if token == "rnd" or token == "dupsid" or token == "rndsni" or token == "padencap" then
+                        tm[token] = true
+                    else
+                        local mk, mv = token:match("^([%w_]+)=(.*)$")
+                        if mk == "sni" and mv and #mv > 0 then
+                            tm.sni = mv
+                        end
+                    end
+                end
+                plan.tls_mod = tm
                 touched = true
             elseif key == "tlsrecordsplit" then
                 local offset = tonumber(value)

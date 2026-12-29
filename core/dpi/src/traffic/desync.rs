@@ -110,6 +110,53 @@ pub struct DesyncPlan {
     /// `hostfakesplit`: разрез по границам Host/SNI, между настоящими
     /// частями вставляются поддельные hostname той же длины.
     pub host_fake_split: Option<HostFakeSplitPlan>,
+    /// `multidisorder` (zapret2): части уходят в обратном порядке, а
+    /// перекрытие (seqovl) ставится не на первую, а на ВТОРУЮ часть
+    /// исходного порядка. Это другая семантика, чем `disorder` +
+    /// `seq_overlap` (там перекрытие на первой части) — см.
+    /// `multidisorder_send` в zapret2 `zapret-antidpi.lua`.
+    pub multidisorder: bool,
+    /// `tls_mod` для fake TLS-ClientHello (`fake` в zapret2):
+    /// rnd/dupsid/rndsni/sni/padencap применяются к копии настоящего
+    /// ClientHello, уходящей как fake. Настоящий пакет не меняется.
+    pub tls_mod: Option<TlsModOptions>,
+    /// `tcpseg` (zapret2): перед настоящими сегментами уходит дубликат
+    /// одного диапазона payload отдельным сегментом со сдвинутым seq.
+    pub tcpseg: Option<TcpSegPlan>,
+}
+
+/// Модификации fake TLS ClientHello (`tls_mod` в zapret2, C `TLSMod`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TlsModOptions {
+    /// Случайные `random` (32 байта) и session id.
+    pub rnd: bool,
+    /// Скопировать session id из настоящего ClientHello (после rnd).
+    pub dupsid: bool,
+    /// Случайный SNI той же длины.
+    pub rndsni: bool,
+    /// Конкретный SNI (приоритет над rndsni, как порядок в C-коде:
+    /// сначала sni=, затем rndsni перетирает его при обоих флагах —
+    /// здесь при заданном sni rndsni игнорируется).
+    pub sni: Option<String>,
+    /// «Завернуть» настоящий payload в padding extension fake-записи:
+    /// длины record/handshake/extensions/padding увеличиваются на
+    /// длину настоящего payload — DPI видит fake как начало записи,
+    /// в которой настоящий payload якобы продолжение.
+    pub padencap: bool,
+}
+
+/// План `tcpseg`: дубликат диапазона `[from, to)` payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TcpSegPlan {
+    pub from: SplitPos,
+    /// `None` — до конца payload.
+    pub to: Option<SplitPos>,
+    /// Сколько байт образца ставится перед диапазоном (seq уменьшается).
+    pub seqovl: usize,
+    /// Образец для seqovl; пусто — нули.
+    pub pattern: Vec<u8>,
+    /// Fooling дубликата.
+    pub fooling: Vec<Fooling>,
 }
 
 /// Параметры `hostfakesplit` (zapret2): разрез по `host`/`endhost`,
@@ -157,6 +204,9 @@ impl Default for DesyncPlan {
             fake_each_part_reversed: false,
             host_fake_split: None,
             tls_sni: None,
+            multidisorder: false,
+            tls_mod: None,
+            tcpseg: None,
         }
     }
 }
@@ -221,6 +271,254 @@ pub fn load_overlap_pattern(name: &str) -> Vec<u8> {
         "stun.bin" => include_bytes!("../../tests/fixtures/uz1/stun.bin").to_vec(),
         _ => Vec::new(),
     }
+}
+
+/// Образец по имени для seqovl/udplen/tcpseg: сначала файлы образцов
+/// (`tls_clienthello_*.bin`, `stun.bin`), затем встроенные QUIC-блобы
+/// по имени или алиасу (`quic_google`, `quic_initial_….bin`).
+/// Неизвестное имя — пустой вектор.
+pub fn load_pattern_blob(name: &str) -> Vec<u8> {
+    let v = load_overlap_pattern(name);
+    if !v.is_empty() {
+        return v;
+    }
+    let base = name
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(name)
+        .to_ascii_lowercase();
+    let stem = base.strip_suffix(".bin").unwrap_or(&base);
+    super::fakes::quic_blob(stem)
+        .map(|b| b.to_vec())
+        .unwrap_or_default()
+}
+
+/// Детерминированный xorshift64* для `tls_mod` (rnd/rndsni): сид
+/// задаётся вызывающим, отдельного ГСЧ на каждый вызов не держим.
+struct SimpleRng(u64);
+
+impl SimpleRng {
+    fn next_u64(&mut self) -> u64 {
+        let mut x = self.0;
+        if x == 0 {
+            x = 0x9E37_79B9_7F4A_7C15;
+        }
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+    fn byte(&mut self) -> u8 {
+        (self.next_u64() >> 32) as u8
+    }
+    fn below(&mut self, n: usize) -> usize {
+        if n == 0 {
+            0
+        } else {
+            (self.next_u64() % n as u64) as usize
+        }
+    }
+}
+
+/// Применяет `tls_mod` к TLS ClientHello (обычно — к fake-копии).
+///
+/// Семантика zapret2 `TLSMod` (`protocol.c`): `sni=`/`rndsni` меняют
+/// SNI (длины пересчитываются), затем `rnd` заполняет случайными
+/// данными поля random и session id, затем `dupsid` копирует session
+/// id из `reference` (настоящего ClientHello), затем `padencap`
+/// увеличивает длины так, будто настоящий payload — часть padding.
+/// Неприменимые моды (битая структура, нет SNI, несовпадение длин
+/// session id) — неизменяемый `None` либо пропуск соответствующего
+/// мода, как в эталоне (там это non-fatal с логом).
+pub fn apply_tls_mod_with_seed(
+    payload: &[u8],
+    opts: &TlsModOptions,
+    reference: Option<&[u8]>,
+    seed: u64,
+) -> Option<Vec<u8>> {
+    if payload.len() < 44 || payload[0] != 0x16 || payload[1] != 0x03 || payload[5] != 0x01 {
+        return None;
+    }
+    let session_id_len = payload[43] as usize;
+    if 44 + session_id_len > payload.len() {
+        return None;
+    }
+    let mut rng = SimpleRng(seed);
+    let mut out: Vec<u8> = payload.to_vec();
+
+    // --- sni= / rndsni (сначала, как в C) ---
+    if let Some(host) = &opts.sni {
+        out = replace_tls_sni(&out, host)?;
+    } else if opts.rndsni {
+        let (start, end) = find_tls_sni_range(&out)?;
+        let len = end - start;
+        if len == 0 {
+            return None;
+        }
+        const TLDS: [&str; 6] = ["com", "org", "net", "edu", "gov", "biz"];
+        let mut name = Vec::with_capacity(len);
+        name.push(b'a' + rng.below(26) as u8);
+        if len >= 7 {
+            for _ in 1..(len - 4) {
+                name.push(b'a' + rng.below(26) as u8);
+            }
+            name.push(b'.');
+            name.extend_from_slice(TLDS[rng.below(TLDS.len())].as_bytes());
+        } else {
+            for _ in 1..len {
+                // [a-z0-9] кроме первого символа
+                let v = rng.below(36);
+                name.push(if v < 26 {
+                    b'a' + v as u8
+                } else {
+                    b'0' + (v - 26) as u8
+                });
+            }
+        }
+        out[start..end].copy_from_slice(&name);
+    }
+
+    // --- rnd ---
+    if opts.rnd {
+        for b in &mut out[11..43] {
+            *b = rng.byte();
+        }
+        for b in &mut out[44..44 + session_id_len] {
+            *b = rng.byte();
+        }
+    }
+
+    // --- dupsid / padencap требуют reference ---
+    if let Some(reference) = reference {
+        if opts.dupsid
+            && reference.len() >= 44
+            && reference[0] == 0x16
+            && reference[5] == 0x01
+            && reference[43] as usize == session_id_len
+            && 44 + session_id_len <= reference.len()
+        {
+            out[44..44 + session_id_len]
+                .copy_from_slice(&reference[44..44 + session_id_len]);
+        }
+        if opts.padencap {
+            out = apply_padencap(&out, reference.len())?;
+        }
+    }
+    Some(out)
+}
+
+/// Живой вариант с системным сидом.
+pub fn apply_tls_mod(
+    payload: &[u8],
+    opts: &TlsModOptions,
+    reference: Option<&[u8]>,
+) -> Option<Vec<u8>> {
+    apply_tls_mod_with_seed(payload, opts, reference, rand_seed_value())
+}
+
+fn rand_seed_value() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0x9E37_79B9_7F4A_7C15);
+    (nanos ^ ((std::process::id() as u64).wrapping_mul(0x2545_F491_4F6C_DD1D))) | 1
+}
+
+/// `padencap`: находит (или добавляет в конец) extension 21 (padding)
+/// и увеличивает все четыре поля длин на `reference_len`.
+fn apply_padencap(payload: &[u8], reference_len: usize) -> Option<Vec<u8>> {
+    // Разбор как в replace_tls_sni: ext_total_len_pos и границы.
+    let record_len = u16::from_be_bytes([payload[3], payload[4]]) as usize;
+    if 5 + record_len != payload.len() {
+        return None;
+    }
+    let hs_len = ((payload[6] as usize) << 16) | ((payload[7] as usize) << 8) | payload[8] as usize;
+    if 9 + hs_len != payload.len() {
+        return None;
+    }
+    let mut pos = 9 + 2 + 32;
+    if pos >= payload.len() {
+        return None;
+    }
+    pos += 1 + payload[pos] as usize;
+    if pos + 2 > payload.len() {
+        return None;
+    }
+    pos += 2 + u16::from_be_bytes([payload[pos], payload[pos + 1]]) as usize;
+    if pos >= payload.len() {
+        return None;
+    }
+    pos += 1 + payload[pos] as usize;
+    if pos + 2 > payload.len() {
+        return None;
+    }
+    let ext_total_len_pos = pos;
+    let ext_total_len = u16::from_be_bytes([payload[pos], payload[pos + 1]]) as usize;
+    pos += 2;
+    let ext_end = pos.checked_add(ext_total_len)?;
+    if ext_end != payload.len() {
+        return None;
+    }
+    let mut padlen_offset: Option<usize> = None;
+    let mut p = pos;
+    while p + 4 <= ext_end {
+        let ty = u16::from_be_bytes([payload[p], payload[p + 1]]);
+        let elen = u16::from_be_bytes([payload[p + 2], payload[p + 3]]) as usize;
+        if p + 4 + elen > ext_end {
+            return None;
+        }
+        if ty == 21 {
+            if p + 4 + elen != ext_end {
+                return None; // padding не в конце — как в эталоне, fatal
+            }
+            padlen_offset = Some(p + 2);
+            break;
+        }
+        p += 4 + elen;
+    }
+    let mut out = payload.to_vec();
+    let padlen_offset = match padlen_offset {
+        Some(off) => off,
+        None => {
+            // Добавить пустой padding extension в конец.
+            let off = out.len() + 2;
+            out.extend_from_slice(&[0, 21, 0, 0]);
+            let adj16 = |buf: &mut [u8], at: usize, delta: usize| -> Option<()> {
+                let v = u16::from_be_bytes([buf[at], buf[at + 1]]) as usize + delta;
+                let v = u16::try_from(v).ok()?;
+                buf[at..at + 2].copy_from_slice(&v.to_be_bytes());
+                Some(())
+            };
+            adj16(&mut out, ext_total_len_pos, 4)?;
+            adj16(&mut out, 3, 4)?;
+            let hs = ((out[6] as usize) << 16) | ((out[7] as usize) << 8) | out[8] as usize;
+            let hs = u32::try_from(hs.checked_add(4)?).ok()?;
+            if hs > 0x00ff_ffff {
+                return None;
+            }
+            out[6..9].copy_from_slice(&hs.to_be_bytes()[1..]);
+            off
+        }
+    };
+    // Увеличить длины на reference_len (с проверкой переполнения).
+    let add16 = |buf: &mut [u8], at: usize| -> Option<()> {
+        let v = u16::from_be_bytes([buf[at], buf[at + 1]]) as usize + reference_len;
+        let v = u16::try_from(v).ok()?;
+        buf[at..at + 2].copy_from_slice(&v.to_be_bytes());
+        Some(())
+    };
+    add16(&mut out, 3)?;
+    let hs = ((out[6] as usize) << 16) | ((out[7] as usize) << 8) | out[8] as usize;
+    let hs = hs.checked_add(reference_len)?;
+    if hs > 0x00ff_ffff {
+        return None;
+    }
+    out[6..9].copy_from_slice(&(hs as u32).to_be_bytes()[1..]);
+    add16(&mut out, ext_total_len_pos)?;
+    add16(&mut out, padlen_offset)?;
+    Some(out)
 }
 
 pub fn write_checksums(raw: &mut [u8], ipv6: bool, ip_len: usize) {
@@ -457,9 +755,15 @@ fn find_http_method_end(payload: &[u8]) -> Option<usize> {
         b"PATCH ",
         b"CONNECT ",
     ];
+    // После http_methodeol запрос начинается с CRLF — метод сдвинут.
+    let mut skip = 0usize;
+    while skip < payload.len() && (payload[skip] == b'\r' || payload[skip] == b'\n') {
+        skip += 1;
+    }
+    let rest = &payload[skip..];
     for m in METHODS {
-        if payload.starts_with(m) && payload.len() > m.len() {
-            return Some(m.len());
+        if rest.starts_with(m) && rest.len() > m.len() {
+            return Some(skip + m.len());
         }
     }
     None
@@ -526,6 +830,18 @@ pub fn build_fake_tcp(
     fake_payload: &[u8],
     sni: Option<&str>,
 ) -> Result<Vec<u8>, DesyncError> {
+    build_fake_tcp_with_tls_mod(raw, fooling, fake_payload, sni, None)
+}
+
+/// То же с `tls_mod`: модификации применяются к payload копии
+/// (reference для dupsid/padencap — сам настоящий ClientHello).
+pub fn build_fake_tcp_with_tls_mod(
+    raw: &[u8],
+    fooling: &[Fooling],
+    fake_payload: &[u8],
+    sni: Option<&str>,
+    tls_mod: Option<&TlsModOptions>,
+) -> Result<Vec<u8>, DesyncError> {
     let packet = parse_ip(raw).map_err(DesyncError::Packet)?;
     if packet.protocol != Protocol::Tcp {
         return Err(DesyncError::Unsupported);
@@ -555,7 +871,9 @@ pub fn build_fake_tcp(
         fake_payload
     };
     let owned = sni.and_then(|host| replace_tls_sni(base_payload, host));
-    let payload: &[u8] = owned.as_deref().unwrap_or(base_payload);
+    let after_sni: &[u8] = owned.as_deref().unwrap_or(base_payload);
+    let modded = tls_mod.and_then(|opts| apply_tls_mod(after_sni, opts, Some(base_payload)));
+    let payload: &[u8] = modded.as_deref().unwrap_or(after_sni);
 
     let mut fake = Vec::with_capacity(base_hdr_len + extra_opts_len + payload.len());
     fake.extend_from_slice(&raw[..base_hdr_len]);
@@ -951,6 +1269,12 @@ pub fn apply_desync(raw: &[u8], plan: &DesyncPlan) -> Result<Vec<Vec<u8>>, Desyn
         None => packet.payload.to_vec(),
     };
 
+    // tcpseg: дубликат диапазона уходит перед всем остальным.
+    let tcpseg_packets: Vec<Vec<u8>> = match &plan.tcpseg {
+        Some(ts) => build_tcpseg_packets(raw, packet.payload, ts).unwrap_or_default(),
+        None => Vec::new(),
+    };
+
     let mut segments = Vec::new();
     let mut start = 0usize;
     let base_seq = tcp.sequence;
@@ -973,10 +1297,12 @@ pub fn apply_desync(raw: &[u8], plan: &DesyncPlan) -> Result<Vec<Vec<u8>>, Desyn
             base_seq,
             base_ip_id,
         ) {
-            if out.len() > MAX_DESYNC_PACKETS {
+            let mut full = tcpseg_packets.clone();
+            full.extend(out);
+            if full.len() > MAX_DESYNC_PACKETS {
                 return Err(DesyncError::TooManyPackets);
             }
-            return Ok(out);
+            return Ok(full);
         }
         return Err(DesyncError::Unsupported);
     }
@@ -994,12 +1320,18 @@ pub fn apply_desync(raw: &[u8], plan: &DesyncPlan) -> Result<Vec<Vec<u8>>, Desyn
             host_fake,
         ) {
             Some(packets) => {
-                if packets.len() > MAX_DESYNC_PACKETS {
+                let mut full = tcpseg_packets.clone();
+                full.extend(packets);
+                if full.len() > MAX_DESYNC_PACKETS {
                     return Err(DesyncError::TooManyPackets);
                 }
-                Ok(packets)
+                Ok(full)
             }
-            None => Ok(vec![raw.to_vec()]),
+            None => {
+                let mut full = tcpseg_packets.clone();
+                full.push(raw.to_vec());
+                Ok(full)
+            }
         };
     }
 
@@ -1029,8 +1361,13 @@ pub fn apply_desync(raw: &[u8], plan: &DesyncPlan) -> Result<Vec<Vec<u8>>, Desyn
     let overlap = plan.seq_overlap.unwrap_or(0).min(MAX_SEQ_OVERLAP);
 
     for (idx, &end) in boundaries.iter().enumerate() {
-        // Перекрытие только у первого сегмента.
-        let overlap_len = if idx == 0 { overlap } else { 0 };
+        // Перекрытие только у первого сегмента. При multidisorder
+        // перекрытие ставится позже на вторую часть — здесь пропуск.
+        let overlap_len = if idx == 0 && !plan.multidisorder {
+            overlap
+        } else {
+            0
+        };
 
         let mut seg = Vec::with_capacity(header_len + overlap_len + (end - start));
         seg.extend_from_slice(&raw[..header_len]);
@@ -1080,18 +1417,51 @@ pub fn apply_desync(raw: &[u8], plan: &DesyncPlan) -> Result<Vec<Vec<u8>>, Desyn
         start = end;
     }
 
-    if plan.disorder && segments.len() > 1 {
+    if plan.multidisorder && segments.len() > 1 {
+        // zapret2 multidisorder_send: перекрытие — на второй части
+        // исходного порядка, только если оно меньше первого разреза.
+        if overlap > 0 && overlap < boundaries[0] {
+            let filler = fill_pattern(&plan.overlap_pattern, overlap);
+            let seg = &mut segments[1];
+            let tail: Vec<u8> = seg.split_off(header_len);
+            seg.extend_from_slice(&filler);
+            seg.extend_from_slice(&tail);
+            if ipv6 {
+                let plen = (seg.len() - 40) as u16;
+                seg[4..6].copy_from_slice(&plen.to_be_bytes());
+            } else {
+                let tlen = seg.len() as u16;
+                seg[2..4].copy_from_slice(&tlen.to_be_bytes());
+            }
+            let cur = u32::from_be_bytes([
+                seg[ip_len + 4],
+                seg[ip_len + 5],
+                seg[ip_len + 6],
+                seg[ip_len + 7],
+            ]);
+            let shifted = cur.wrapping_sub(overlap as u32);
+            seg[ip_len + 4..ip_len + 8].copy_from_slice(&shifted.to_be_bytes());
+            write_checksums(seg, ipv6, ip_len);
+        }
+        segments.reverse();
+    } else if plan.disorder && segments.len() > 1 {
         segments.reverse();
     }
 
-    let mut out = Vec::new();
+    let mut out = tcpseg_packets;
     if plan.fake {
         let repeats = plan.fake_repeats.max(1);
         for _ in 0..repeats {
             if out.len() >= MAX_DESYNC_PACKETS {
                 return Err(DesyncError::TooManyPackets);
             }
-            out.push(build_fake_tcp(raw, &plan.fooling, &plan.fake_payload, plan.tls_sni.as_deref())?);
+            out.push(build_fake_tcp_with_tls_mod(
+                raw,
+                &plan.fooling,
+                &plan.fake_payload,
+                plan.tls_sni.as_deref(),
+                plan.tls_mod.as_ref(),
+            )?);
         }
     }
 
@@ -1460,6 +1830,77 @@ pub fn apply_oob_byte(
     out[ip_len + 18..ip_len + 20].copy_from_slice(&urgent_pointer.to_be_bytes());
     write_checksums(&mut out, ipv6, ip_len);
     Ok(out)
+}
+
+/// Поставить TCP-флаг (с пересчётом суммы). Для `synack`:
+/// копия SYN с ACK перед настоящим SYN («TCB turnaround»).
+pub fn add_tcp_flag(raw: &[u8], flag: u8) -> Result<Vec<u8>, DesyncError> {
+    let packet = parse_ip(raw).map_err(DesyncError::Packet)?;
+    if packet.protocol != Protocol::Tcp {
+        return Err(DesyncError::Unsupported);
+    }
+    let _tcp = packet.tcp.ok_or(DesyncError::Unsupported)?;
+    let ipv6 = raw[0] >> 4 == 6;
+    let ip_len = if ipv6 {
+        40
+    } else {
+        ((raw[0] & 0x0f) as usize) * 4
+    };
+    let mut out = raw.to_vec();
+    out[ip_len + 13] |= flag;
+    write_checksums(&mut out, ipv6, ip_len);
+    Ok(out)
+}
+
+/// Разрешить позицию маркера в диапазонный резолвер `tcpseg`:
+/// в отличие от `resolve_split_positions`, здесь разрешён и 0
+/// (начало payload), и конец payload как граница.
+pub fn resolve_range_pos(payload: &[u8], pos: &SplitPos) -> Option<usize> {
+    let host_range = find_host_range(payload);
+    let value = match pos {
+        SplitPos::Offset(o) => Some(*o),
+        SplitPos::Host => host_range.map(|(s, _)| s),
+        SplitPos::EndHost => host_range.map(|(_, e)| e),
+        SplitPos::Sld => host_range.map(|(s, e)| s + (e - s) / 2),
+        SplitPos::Method => find_http_method_end(payload),
+        SplitPos::Mid => Some(payload.len() / 2),
+    }?;
+    (value <= payload.len()).then_some(value)
+}
+
+/// Диапазон `tcpseg`: `(from, to)` в 0-based смещениях payload.
+/// `to = None` — до конца payload.
+pub fn resolve_tcpseg_range(
+    payload: &[u8],
+    from: &SplitPos,
+    to: Option<&SplitPos>,
+) -> Option<(usize, usize)> {
+    let start = resolve_range_pos(payload, from)?;
+    let end = match to {
+        Some(marker) => resolve_range_pos(payload, marker)?,
+        None => payload.len(),
+    };
+    (start < end).then_some((start, end))
+}
+
+/// Строит дубликат-сегмент `tcpseg`: образец `seqovl` байт + кусок
+/// payload `[from, to)`, seq сдвинут на `from - seqovl`.
+/// Fooling применяется как у fake (`build_fake_tcp`).
+pub fn build_tcpseg_packets(
+    raw: &[u8],
+    payload: &[u8],
+    ts: &TcpSegPlan,
+) -> Result<Vec<Vec<u8>>, DesyncError> {
+    let Some((start, end)) = resolve_tcpseg_range(payload, &ts.from, ts.to.as_ref()) else {
+        return Ok(Vec::new());
+    };
+    let overlap = ts.seqovl.min(MAX_SEQ_OVERLAP);
+    let mut segment_payload = fill_pattern(&ts.pattern, overlap);
+    segment_payload.extend_from_slice(&payload[start..end]);
+    let fake = build_fake_tcp(raw, &ts.fooling, &segment_payload, None)?;
+    let delta = start as i32 - overlap as i32;
+    let shifted = add_tcp_sequence(&fake, delta)?;
+    Ok(vec![shifted])
 }
 
 /// Снять TCP-флаг (с пересчётом суммы). Для `synack_split`.

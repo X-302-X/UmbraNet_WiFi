@@ -9,9 +9,11 @@ use crate::traffic::application::{
     classify_tcp_payload, classify_udp_payload, inspect_tcp, payload_matches, Evidence,
 };
 use crate::traffic::desync::{
-    add_tcp_acknowledgment, add_tcp_sequence, apply_desync, apply_oob_byte, build_syndata_packet,
-    clear_tcp_flag, resolve_split_positions, Fooling, SplitPos,
+    add_tcp_acknowledgment, add_tcp_flag, add_tcp_sequence, apply_desync, apply_oob_byte,
+    build_syndata_packet, clear_tcp_flag, resolve_split_positions, Fooling, SplitPos,
 };
+use crate::traffic::http_tamper;
+use crate::traffic::udp_desync::{apply_udp_len, dht_tamper, is_dht, rebuild_udp_with_payload};
 use crate::traffic::filter::{HostList, IpSet};
 use crate::traffic::lua;
 use crate::traffic::packet::{parse_ip, Protocol};
@@ -89,6 +91,8 @@ fn plan_wants_tcp(plan: &crate::traffic::desync::DesyncPlan) -> bool {
         || plan.fake_each_part
         || plan.fake_each_part_reversed
         || plan.host_fake_split.is_some()
+        || plan.multidisorder
+        || plan.tcpseg.is_some()
 }
 
 fn parse_urp_marker(marker: &str) -> Option<SplitPos> {
@@ -200,6 +204,14 @@ pub struct EngineStats {
     pub wssize_clamped: u64,
     /// Исходящих TCP-пакетов с компенсированно увеличенным окном (wssize).
     pub wssize_compensated: u64,
+    /// Исходящих HTTP-пакетов, изменённых tamper-модами.
+    pub http_tampered: u64,
+    /// Исходящих UDP-пакетов, чья длина изменена `udp_len`.
+    pub udp_len_applied: u64,
+    /// Исходящих DHT-пакетов, изменённых `dht_dn`.
+    pub dht_applied: u64,
+    /// Исходящих SYN, перед которыми ушёл дубль SYN+ACK (`synack`).
+    pub synack_sent: u64,
 }
 
 impl Engine {
@@ -688,6 +700,12 @@ impl Engine {
             let tcp_flags = parsed.tcp.map(|tcp| tcp.flags).unwrap_or(0);
             let syn_only = tcp_flags & 0x3f == 0x02;
             if syn_only {
+                // synack: дубль SYN+ACK перед настоящим SYN (TCB turnaround).
+                let synack_copy = if self.strategy.has_synack() {
+                    add_tcp_flag(raw, 0x10).ok()
+                } else {
+                    None
+                };
                 let syndata = self.syndata_config();
                 let oob = self.oob_config();
                 if syndata.is_some() || oob.is_some() {
@@ -711,7 +729,17 @@ impl Engine {
                         return vec![raw.to_vec()];
                     }
                     self.stats.packets_changed += 1;
+                    if let Some(copy) = synack_copy {
+                        self.stats.synack_sent += 1;
+                        return vec![copy, packet];
+                    }
                     return vec![packet];
+                }
+                if let Some(copy) = synack_copy {
+                    self.stats.synack_sent += 1;
+                    self.stats.tcp_desynced += 1;
+                    self.stats.packets_changed += 1;
+                    return vec![copy, raw.to_vec()];
                 }
             }
             // oob: первый пакет потока после SYN — сдвиг seq, а при наличии
@@ -806,6 +834,62 @@ impl Engine {
                 );
 
                 let sttl = self.server_ttl.get(&dst_ip).copied();
+
+                // --- HTTP tamper (zapret2): правка payload до Lua/плана ---
+                // Применяется только после проверки hostlist выше: всё,
+                // что выбрано в главном меню/диспетчере, идёт через нас.
+                let http_l7 = classify_tcp_payload(parsed.payload);
+                let mut tampered_buf: Vec<u8> = Vec::new();
+                let mut http_changed = false;
+                if self.strategy.has_http_mod() && http_l7 == crate::traffic::application::L7Payload::HttpReq {
+                    let mut current: Option<Vec<u8>> = None;
+                    for action in &self.strategy.actions {
+                        let allowed = match action.payload_filter() {
+                            Some(f) => payload_matches(f, http_l7),
+                            None => true,
+                        };
+                        if !allowed {
+                            continue;
+                        }
+                        let base: &[u8] = current.as_deref().unwrap_or(raw);
+                        let modified = match action {
+                            Action::HttpDomcase { .. } => {
+                                http_tamper::tamper_http_packet(base, http_tamper::http_domcase)
+                            }
+                            Action::HttpHostcase { spell, .. } => {
+                                http_tamper::tamper_http_packet(base, |p| {
+                                    http_tamper::http_hostcase(p, spell.as_bytes())
+                                })
+                            }
+                            Action::HttpMethodeol { .. } => http_tamper::tamper_http_packet(
+                                base,
+                                http_tamper::http_methodeol,
+                            ),
+                            Action::HttpUnixeol { .. } => {
+                                http_tamper::tamper_http_packet(base, http_tamper::http_unixeol)
+                            }
+                            _ => None,
+                        };
+                        if let Some(modified) = modified {
+                            current = Some(modified);
+                        }
+                    }
+                    if let Some(modified) = current {
+                        if modified.as_slice() != raw {
+                            http_changed = true;
+                            tampered_buf = modified;
+                        }
+                    }
+                }
+                if http_changed {
+                    self.stats.http_tampered += 1;
+                    self.stats.packets_changed += 1;
+                }
+                let raw: &[u8] = if http_changed {
+                    &tampered_buf
+                } else {
+                    raw
+                };
 
                 // --- Lua-десинхронизация (upstream, PR #18202) ---
                 let lua_action = self.strategy.actions.iter().find_map(|a| {
@@ -927,7 +1011,14 @@ impl Engine {
                 // получается — адрес не несёт SNI и не проходит через TCP.
                 // Фейки — копии оригинала с bad_sum/ttl=2; оригинал не трогаем.
                 let voice_signature = outbound && is_discord_voice_or_stun(parsed.payload);
-                if !self.udp_target_bound(dst_ip) && !voice_signature {
+                // dht_dn включается явно в стратегии; сигнатура DHT —
+                // единственный способ связать действие с peer-адресом
+                // (SNI у него нет), как wg_fake выше, но без привязки
+                // адреса: прочий UDP этого peer'а мы не трогаем.
+                let dht_signature = outbound
+                    && self.strategy.dht_dn_config().is_some()
+                    && is_dht(parsed.payload);
+                if !self.udp_target_bound(dst_ip) && !voice_signature && !dht_signature {
                     self.stats.udp_unbound += 1;
                     return vec![raw.to_vec()];
                 }
@@ -1013,6 +1104,69 @@ impl Engine {
                     let mut merged = prelude;
                     merged.append(&mut packets);
                     packets = merged;
+                }
+                // udp_len / dht_dn: правят последний (оригинальный) пакет
+                // после fake-прелюдий, до ipfrag — как последовательность
+                // lua-desync инстансов в zapret2 (fake…, затем модификация).
+                if outbound {
+                    if let Some((increment, min, max, pattern, offset, filter)) =
+                        self.strategy.udp_len_config()
+                    {
+                        let allowed = match filter.as_deref() {
+                            Some(f) => {
+                                let hit =
+                                    payload_matches(f, classify_udp_payload(parsed.payload));
+                                if !hit {
+                                    self.stats.payload_filtered += 1;
+                                }
+                                hit
+                            }
+                            None => true,
+                        };
+                        if allowed {
+                            if let Some(last) = packets.pop() {
+                                match apply_udp_len(&last, increment, min, max, &pattern, offset)
+                                {
+                                    Ok(Some(modified)) => {
+                                        self.stats.udp_len_applied += 1;
+                                        packets.push(modified);
+                                    }
+                                    _ => packets.push(last),
+                                }
+                            }
+                        }
+                    }
+                    if let Some((dn, filter)) = self.strategy.dht_dn_config() {
+                        let allowed = match filter.as_deref() {
+                            Some(f) => {
+                                let hit =
+                                    payload_matches(f, classify_udp_payload(parsed.payload));
+                                if !hit {
+                                    self.stats.payload_filtered += 1;
+                                }
+                                hit
+                            }
+                            None => true,
+                        };
+                        if allowed {
+                            if let Some(last) = packets.pop() {
+                                let rebuilt = parse_ip(&last).ok().and_then(|p| {
+                                    if p.protocol != Protocol::Udp {
+                                        return None;
+                                    }
+                                    let tampered = dht_tamper(p.payload, dn)?;
+                                    rebuild_udp_with_payload(&last, &tampered).ok()
+                                });
+                                match rebuilt {
+                                    Some(modified) => {
+                                        self.stats.dht_applied += 1;
+                                        packets.push(modified);
+                                    }
+                                    None => packets.push(last),
+                                }
+                            }
+                        }
+                    }
                 }
                 // ipfrag_udp: оригинал заменяем двумя IP-фрагментами.
                 if outbound {

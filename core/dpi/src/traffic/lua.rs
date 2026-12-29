@@ -93,10 +93,36 @@ fn plan_from_table(table: &Table, server_ttl: Option<u8>) -> Result<DesyncPlan, 
         fake_each_part_reversed: false,
         host_fake_split: None,
         tls_sni: None,
+        multidisorder: false,
+        tls_mod: None,
+        tcpseg: None,
     };
 
     if let Some(v) = table.get::<Option<bool>>("disorder").map_err(|e| e.to_string())? {
         plan.disorder = v;
+    }
+    if let Some(v) = table
+        .get::<Option<bool>>("multidisorder")
+        .map_err(|e| e.to_string())?
+    {
+        plan.multidisorder = v;
+        if v {
+            plan.disorder = true;
+        }
+    }
+    if let Some(tm) = table.get::<Option<Table>>("tls_mod").map_err(|e| e.to_string())? {
+        let get_bool = |key: &str| -> Result<bool, String> {
+            tm.get::<Option<bool>>(key)
+                .map_err(|e| e.to_string())
+                .map(|v| v.unwrap_or(false))
+        };
+        plan.tls_mod = Some(crate::traffic::desync::TlsModOptions {
+            rnd: get_bool("rnd")?,
+            dupsid: get_bool("dupsid")?,
+            rndsni: get_bool("rndsni")?,
+            sni: tm.get::<Option<String>>("sni").map_err(|e| e.to_string())?,
+            padencap: get_bool("padencap")?,
+        });
     }
     if let Some(v) = table.get::<Option<bool>>("fake").map_err(|e| e.to_string())? {
         plan.fake = v;

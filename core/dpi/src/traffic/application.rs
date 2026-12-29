@@ -29,6 +29,8 @@ pub enum L7Payload {
     Stun,
     /// Любое распознанное сообщение WireGuard (zapret2, `filter-l7=wireguard`).
     WireGuard,
+    /// Сообщение BitTorrent DHT (zapret2, `filter-l7=dht` / `payload=dht`).
+    Dht,
     Unknown,
     Empty,
 }
@@ -43,6 +45,7 @@ impl L7Payload {
             L7Payload::DiscordIpDiscovery => "discord_ip_discovery",
             L7Payload::Stun => "stun",
             L7Payload::WireGuard => "wireguard",
+            L7Payload::Dht => "dht",
             L7Payload::Unknown => "unknown",
             L7Payload::Empty => "empty",
         }
@@ -112,6 +115,9 @@ pub fn classify_udp_payload(payload: &[u8]) -> L7Payload {
     if super::wireguard::is_wireguard_message(payload) {
         return L7Payload::WireGuard;
     }
+    if super::udp_desync::is_dht(payload) {
+        return L7Payload::Dht;
+    }
     match inspect_udp(payload) {
         UdpEvidence::DiscordIpDiscovery(_) => L7Payload::DiscordIpDiscovery,
         UdpEvidence::Stun => L7Payload::Stun,
@@ -156,7 +162,7 @@ pub fn payload_allowed(filter: Option<&str>, current: Option<L7Payload>) -> bool
 /// Валидация фильтра `payload=` при разборе стратегии: ранняя ошибка
 /// вместо молчаливо несовпадающего типа.
 pub fn validate_payload_filter(filter: &str) -> Result<(), String> {
-    const KNOWN: [&str; 10] = [
+    const KNOWN: [&str; 11] = [
         "all",
         "known",
         "empty",
@@ -167,6 +173,7 @@ pub fn validate_payload_filter(filter: &str) -> Result<(), String> {
         "discord_ip_discovery",
         "stun",
         "wireguard",
+        "dht",
     ];
     let trimmed = filter.trim();
     let body = trimmed

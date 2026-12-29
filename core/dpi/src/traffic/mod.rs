@@ -6,6 +6,7 @@ pub mod connections;
 pub mod desync;
 pub mod fakes;
 pub mod filter;
+pub mod http_tamper;
 pub mod ipfrag;
 pub mod lua;
 pub mod offline_action_queue;

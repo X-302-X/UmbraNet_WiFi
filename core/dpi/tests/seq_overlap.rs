@@ -40,6 +40,9 @@ fn plan(splits: Vec<SplitPos>, overlap: Option<usize>, pattern: Vec<u8>) -> Desy
         fake_each_part_reversed: false,
         host_fake_split: None,
             tls_sni: None,
+            multidisorder: false,
+            tls_mod: None,
+            tcpseg: None,
     }
 }
 

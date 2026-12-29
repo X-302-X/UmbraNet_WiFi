@@ -151,6 +151,142 @@ pub fn build_fake_udp(
     Ok(fake)
 }
 
+/// Пересобирает UDP-пакет с новым payload: IP/UDP lengths и контрольные
+/// суммы пересчитываются. Нулевая UDP-checksum в IPv4 (разрешена RFC 768)
+/// сохраняется нулевой — иначе пакет, который сеть принимала, вдруг
+/// начнёт проверяться строже. IPv6 checksum обязательна и всегда считается.
+pub fn rebuild_udp_with_payload(
+    raw: &[u8],
+    new_payload: &[u8],
+) -> Result<Vec<u8>, DesyncError> {
+    let packet = parse_ip(raw).map_err(DesyncError::Packet)?;
+    if packet.protocol != Protocol::Udp {
+        return Err(DesyncError::Unsupported);
+    }
+    let ipv6 = raw[0] >> 4 == 6;
+    let ip_len = if ipv6 {
+        40
+    } else {
+        ((raw[0] & 0x0f) as usize) * 4
+    };
+    let header_len = ip_len + 8;
+    if raw.len() < header_len {
+        return Err(DesyncError::Unsupported);
+    }
+    let udp_len = new_payload.len().checked_add(8).ok_or(DesyncError::Unsupported)?;
+    if udp_len > u16::MAX as usize {
+        return Err(DesyncError::Unsupported);
+    }
+    let keep_zero_sum = !ipv6 && raw[ip_len + 6..ip_len + 8] == [0, 0];
+    let mut out = Vec::with_capacity(header_len + new_payload.len());
+    out.extend_from_slice(&raw[..header_len]);
+    out.extend_from_slice(new_payload);
+    out[ip_len + 4..ip_len + 6].copy_from_slice(&(udp_len as u16).to_be_bytes());
+    if ipv6 {
+        out[4..6].copy_from_slice(&(udp_len as u16).to_be_bytes());
+    } else {
+        if out.len() > u16::MAX as usize {
+            return Err(DesyncError::Unsupported);
+        }
+        let total_len = out.len() as u16;
+        out[2..4].copy_from_slice(&total_len.to_be_bytes());
+    }
+    write_udp_checksums(&mut out, ipv6, ip_len);
+    if keep_zero_sum {
+        out[ip_len + 6..ip_len + 8].fill(0);
+        // IP checksum от нуля UDP не зависит, но write_udp_checksums уже
+        // пересчитал заголовок с заполненным checksum — пересчитать ещё раз
+        // с обнулённым полем UDP корректно только по IP-заголовку (он не
+        // менялся): просто вернуть IP sum как после первого пересчёта.
+    }
+    Ok(out)
+}
+
+/// `udplen` (zapret2): изменить длину UDP payload на `increment` байт.
+/// Положительный increment — дописать байты образца циклически начиная
+/// с `pattern_offset` (пустой образец — нули); отрицательный — обрезать
+/// хвост, но не до нуля. `min`/`max` — границы применимости по исходной
+/// длине payload. Возвращает `None`, если действие не сработало.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_udp_len(
+    raw: &[u8],
+    increment: i32,
+    min: Option<usize>,
+    max: Option<usize>,
+    pattern: &[u8],
+    pattern_offset: usize,
+) -> Result<Option<Vec<u8>>, DesyncError> {
+    let packet = parse_ip(raw).map_err(DesyncError::Packet)?;
+    if packet.protocol != Protocol::Udp {
+        return Err(DesyncError::Unsupported);
+    }
+    let len = packet.payload.len();
+    if increment == 0 {
+        return Ok(None);
+    }
+    if let Some(min) = min {
+        if len < min {
+            return Ok(None);
+        }
+    }
+    if let Some(max) = max {
+        if len > max {
+            return Ok(None);
+        }
+    }
+    let new_payload: Vec<u8> = if increment > 0 {
+        let add = increment as usize;
+        let mut p = packet.payload.to_vec();
+        if pattern.is_empty() {
+            p.extend(std::iter::repeat(0u8).take(add));
+        } else {
+            for i in 0..add {
+                p.push(pattern[(pattern_offset + i) % pattern.len()]);
+            }
+        }
+        p
+    } else {
+        let cut = increment.unsigned_abs() as usize;
+        if len <= cut {
+            return Ok(None); // в ноль не урезаем, как в эталоне
+        }
+        packet.payload[..len - cut].to_vec()
+    };
+    Ok(Some(rebuild_udp_with_payload(raw, &new_payload)?))
+}
+
+/// Распознавание DHT (Bittorrent Mainline DHT, bencode `d1:ad…e` и т.п.) —
+/// точная копия `IsDht` из zapret2 `protocol.c`.
+pub fn is_dht(payload: &[u8]) -> bool {
+    payload.len() >= 5
+        && payload[0] == b'd'
+        && payload[2] == b':'
+        && payload[payload.len() - 1] == b'e'
+        && ((payload[1] == b'1' && payload[3] == b'a' && payload[4] == b'd')
+            || (payload[1] == b'1' && payload[3] == b'r' && payload[4] == b'd')
+            || (payload[1] == b'2' && payload[3] == b'i' && payload[4] == b'p')
+            || (payload[1] == b'1' && payload[3] == b'e' && payload[4] == b'l'))
+}
+
+/// `dht_dn` (zapret2): перед payload вставляется поддельный элемент
+/// словаря `dN:000…01:x`, и сообщение начинается уже не с сигнатурных
+/// `d1:`/`d2:`, а с `dN:` — DPI, у которого в сигнатуре только d1/d2,
+/// такое сообщение не блокирует, а bencode при этом не ломается
+/// (поддельный ключ/значение — полноценная пара словаря).
+pub fn dht_tamper(payload: &[u8], dn: u32) -> Option<Vec<u8>> {
+    if !is_dht(payload) || dn == 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(payload.len() + 8 + dn as usize);
+    out.extend_from_slice(b"d");
+    out.extend_from_slice(dn.to_string().as_bytes());
+    out.push(b':');
+    out.extend(std::iter::repeat(b'0').take(dn as usize));
+    out.extend_from_slice(b"1:x");
+    out.extend_from_slice(&payload[1..]);
+    Some(out)
+}
+
 /// Генерирует `repeats` фейковых UDP-пакетов и добавляет оригинальный пакет в конец.
 pub fn apply_udp_desync(
     raw: &[u8],

@@ -1,7 +1,9 @@
 use crate::traffic::application::{
     payload_allowed, payload_matches, validate_payload_filter, L7Payload,
 };
-use crate::traffic::desync::{auto_ttl, DesyncPlan, Fooling, SplitPos};
+use crate::traffic::desync::{
+    auto_ttl, load_pattern_blob, DesyncPlan, Fooling, SplitPos, TcpSegPlan, TlsModOptions,
+};
 use serde::{Deserialize, Serialize};
 
 impl Action {
@@ -19,13 +21,22 @@ impl Action {
             | Action::UdpFake { payload, .. }
             | Action::FakeDs { payload, .. }
             | Action::HostFakeSplit { payload, .. }
-            | Action::IpfragUdp { payload, .. } => payload.as_deref(),
+            | Action::IpfragUdp { payload, .. }
+            | Action::UdpLen { payload, .. }
+            | Action::Multidisorder { payload, .. }
+            | Action::TcpSeg { payload, .. }
+            | Action::HttpDomcase { payload, .. }
+            | Action::HttpHostcase { payload, .. }
+            | Action::HttpMethodeol { payload, .. }
+            | Action::HttpUnixeol { payload, .. }
+            | Action::DhtDn { payload, .. } => payload.as_deref(),
             Action::PassThrough
             | Action::LegacyUz1 { .. }
             | Action::LuaDesync { .. }
             | Action::Syndata { .. }
             | Action::Oob { .. }
             | Action::SynackSplit { .. }
+            | Action::Synack { .. }
             | Action::QuicUpgrade { .. }
             | Action::WgFake { .. }
             | Action::Wssize { .. } => None,
@@ -111,6 +122,40 @@ pub enum StrategyFooling {
     },
 }
 
+/// `tls_mod` для fake-пакета (zapret2): модификации копии настоящего
+/// ClientHello перед отправкой как fake. Настоящий пакет не меняется.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StrategyTlsMod {
+    /// Случайные поля random и session id.
+    #[serde(default)]
+    pub rnd: bool,
+    /// Session id скопировать из настоящего ClientHello (после rnd).
+    #[serde(default)]
+    pub dupsid: bool,
+    /// Случайный SNI той же длины.
+    #[serde(default)]
+    pub rndsni: bool,
+    /// Конкретный SNI для fake (`sni=`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sni: Option<String>,
+    /// Увеличить длины так, будто настоящий payload — padding fake-записи.
+    #[serde(default)]
+    pub padencap: bool,
+}
+
+impl StrategyTlsMod {
+    pub fn to_options(&self) -> TlsModOptions {
+        TlsModOptions {
+            rnd: self.rnd,
+            dupsid: self.dupsid,
+            rndsni: self.rndsni,
+            sni: self.sni.clone(),
+            padencap: self.padencap,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
@@ -133,6 +178,10 @@ pub enum Action {
         /// Длина имени может отличаться: служебные поля длин пересчитываются.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sni: Option<String>,
+        /// `tls_mod` для fake-копии ClientHello (zapret2): rnd,
+        /// dupsid, rndsni, sni=, padencap. Настоящий пакет не меняется.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tls_mod: Option<StrategyTlsMod>,
     },
     Split {
         positions: Vec<StrategySplitPos>,
@@ -300,6 +349,94 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         payload: Option<String>,
     },
+    /// `udplen` (zapret2): изменить длину исходящего UDP payload.
+    /// `increment > 0` — дописать байты образца (пустой — нули);
+    /// `< 0` — обрезать хвост, но не до нуля. `min`/`max` ограничивают
+    /// исходную длину, на которую действие вообще применяется.
+    UdpLen {
+        #[serde(default = "default_udp_len_increment")]
+        increment: i32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max: Option<usize>,
+        /// Имя образца (`tls_clienthello_….bin`, `stun.bin`,
+        /// `quic_google`…), циклически с `pattern_offset`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pattern: Option<String>,
+        #[serde(default)]
+        pattern_offset: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload: Option<String>,
+    },
+    /// `multidisorder` (zapret2): разрезы + части в обратном порядке,
+    /// перекрытие `seqovl` ставится на вторую часть исходного порядка
+    /// (не на первую, как в обычном disorder+seqovl).
+    Multidisorder {
+        positions: Vec<StrategySplitPos>,
+        /// Байт образца перед второй частью; 0 — без перекрытия.
+        /// Применяется только если меньше первого разреза.
+        #[serde(default)]
+        seqovl: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pattern: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload: Option<String>,
+    },
+    /// `tcpseg` (zapret2): перед настоящим пакетом отправить дубликат
+    /// диапазона `[from, to)` отдельным сегментом, seq которого сдвинут
+    /// на `from - seqovl`, с `seqovl` байтами образца в начале.
+    TcpSeg {
+        from: StrategySplitPos,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<StrategySplitPos>,
+        #[serde(default)]
+        seqovl: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pattern: Option<String>,
+        #[serde(default)]
+        fooling: Vec<StrategyFooling>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload: Option<String>,
+    },
+    /// HTTP tamper (`http_domcase`): чередование регистра имени хоста.
+    HttpDomcase {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload: Option<String>,
+    },
+    /// HTTP tamper (`http_hostcase`): написание заголовка Host.
+    HttpHostcase {
+        /// Ровно 4 ASCII-символа, например `hOsT`.
+        #[serde(default = "default_host_spell")]
+        spell: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload: Option<String>,
+    },
+    /// HTTP tamper (`http_methodeol`): CRLF в начало, минус 2 байта UA.
+    /// Ставить последним из HTTP-модов.
+    HttpMethodeol {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload: Option<String>,
+    },
+    /// HTTP tamper (`http_unixeol`): CRLF → LF в заголовках, добивка UA.
+    HttpUnixeol {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload: Option<String>,
+    },
+    /// `synack` (zapret2, «TCB turnaround»): перед исходящим SYN ушёл
+    /// дубль с флагом ACK. Через NAT не работает (предупреждение upstream).
+    Synack {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload: Option<String>,
+    },
+    /// `dht_dn` (zapret2): поддельный элемент словаря в начале DHT —
+    /// сообщение начинается с `dN:`, а не с сигнатурных `d1:`/`d2:`.
+    DhtDn {
+        #[serde(default = "default_dht_dn")]
+        dn: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload: Option<String>,
+    },
 }
 
 /// Режим `synack_split` (zapret2).
@@ -329,6 +466,18 @@ fn default_wssize() -> u16 {
 
 fn default_wssize_scale() -> u8 {
     1
+}
+
+fn default_udp_len_increment() -> i32 {
+    2
+}
+
+fn default_host_spell() -> String {
+    "host".to_string()
+}
+
+fn default_dht_dn() -> u32 {
+    3
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -405,6 +554,64 @@ impl Strategy {
             } = action
             {
                 validate_sni(name)?;
+            }
+            if let Action::Fake {
+                tls_mod: Some(tm), ..
+            } = action
+            {
+                if let Some(name) = &tm.sni {
+                    validate_sni(name)?;
+                }
+            }
+            if let Action::UdpLen {
+                increment,
+                min,
+                max,
+                pattern,
+                ..
+            } = action
+            {
+                if !(-1500..=1500).contains(increment) {
+                    return Err("udp_len: increment должен быть в диапазоне -1500..=1500".into());
+                }
+                if let (Some(min), Some(max)) = (min, max) {
+                    if min > max {
+                        return Err("udp_len: min не может быть больше max".into());
+                    }
+                }
+                if let Some(name) = pattern {
+                    if !name.is_empty() && load_pattern_blob(name).is_empty() {
+                        return Err(format!("Неизвестный образец для udp_len: {name}"));
+                    }
+                }
+            }
+            if let Action::Multidisorder {
+                pattern: Some(name),
+                ..
+            } = action
+            {
+                if !name.is_empty() && load_pattern_blob(name).is_empty() {
+                    return Err(format!("Неизвестный образец для multidisorder: {name}"));
+                }
+            }
+            if let Action::TcpSeg {
+                pattern: Some(name),
+                ..
+            } = action
+            {
+                if !name.is_empty() && load_pattern_blob(name).is_empty() {
+                    return Err(format!("Неизвестный образец для tcp_seg: {name}"));
+                }
+            }
+            if let Action::HttpHostcase { spell, .. } = action {
+                if spell.len() != 4 || !spell.is_ascii() {
+                    return Err("http_hostcase: spell должен быть ровно 4 ASCII-символа".into());
+                }
+            }
+            if let Action::DhtDn { dn, .. } = action {
+                if *dn == 0 || *dn > 99 {
+                    return Err("dht_dn: dn должен быть в диапазоне 1..=99".into());
+                }
             }
         }
         Ok(strategy)
@@ -496,7 +703,13 @@ impl Strategy {
         self.actions
             .iter()
             .filter(|a| {
-                !matches!(a, Action::UdpFake { .. } | Action::IpfragUdp { .. })
+                !matches!(
+                    a,
+                    Action::UdpFake { .. }
+                        | Action::IpfragUdp { .. }
+                        | Action::UdpLen { .. }
+                        | Action::DhtDn { .. }
+                )
                     && matches!(a.payload_filter(), Some(f) if !payload_matches(f, payload))
             })
             .count()
@@ -540,6 +753,9 @@ impl Strategy {
             fake_each_part_reversed: false,
             host_fake_split: None,
             tls_sni: None,
+            multidisorder: false,
+            tls_mod: None,
+            tcpseg: None,
         };
         for action in &self.actions {
             if !payload_allowed(action.payload_filter(), Some(payload)) {
@@ -550,12 +766,19 @@ impl Strategy {
             match action {
                 Action::PassThrough | Action::LegacyUz1 { .. } => {}
                 Action::Fake {
-                    repeats, fooling, sni, ..
+                    repeats,
+                    fooling,
+                    sni,
+                    tls_mod,
+                    ..
                 } => {
                     plan.fake = true;
                     plan.fake_repeats = (*repeats).max(1);
                     if plan.tls_sni.is_none() {
                         plan.tls_sni.clone_from(sni);
+                    }
+                    if plan.tls_mod.is_none() {
+                        plan.tls_mod = tls_mod.as_ref().map(|t| t.to_options());
                     }
                     for f in fooling {
                         let mapped = match *f {
@@ -643,7 +866,72 @@ impl Strategy {
                         _ => Vec::new(),
                     };
                 }
+                Action::Multidisorder {
+                    positions,
+                    seqovl,
+                    pattern,
+                    ..
+                } => {
+                    plan.disorder = true;
+                    plan.multidisorder = true;
+                    if *seqovl > 0 {
+                        plan.seq_overlap = Some(*seqovl);
+                    }
+                    plan.overlap_pattern = match pattern {
+                        Some(name) if !name.is_empty() => load_pattern_blob(name),
+                        _ => Vec::new(),
+                    };
+                    for p in positions {
+                        plan.splits.push(map_split_pos(p));
+                    }
+                }
+                Action::TcpSeg {
+                    from,
+                    to,
+                    seqovl,
+                    pattern,
+                    fooling,
+                    ..
+                } => {
+                    let mapped_fooling = fooling
+                        .iter()
+                        .filter_map(|f| match *f {
+                            StrategyFooling::Ttl(t) => Some(Fooling::Ttl(t)),
+                            StrategyFooling::AutoTtl { delta, min, max } => {
+                                let ttl = server_ttl
+                                    .map(|st| auto_ttl(st, delta, min, max))
+                                    .unwrap_or(min.max(1));
+                                Some(Fooling::Ttl(ttl))
+                            }
+                            StrategyFooling::BadSum => Some(Fooling::BadSum),
+                            StrategyFooling::BadSeq(d) => Some(Fooling::BadSeq(d)),
+                            StrategyFooling::Md5Sig => Some(Fooling::Md5Sig),
+                            StrategyFooling::TcpTs(n) => Some(Fooling::TcpTs(n)),
+                            StrategyFooling::LuaDesync { .. } => None,
+                        })
+                        .collect();
+                    plan.tcpseg = Some(TcpSegPlan {
+                        from: map_split_pos(from),
+                        to: to.as_ref().map(map_split_pos),
+                        seqovl: *seqovl,
+                        pattern: match pattern {
+                            Some(name) if !name.is_empty() => load_pattern_blob(name),
+                            _ => Vec::new(),
+                        },
+                        fooling: mapped_fooling,
+                    });
+                }
                 Action::UdpFake { .. } | Action::QuicUpgrade { .. } => {}
+                // Исполняются движком отдельно от TCP-плана:
+                // http-моды правят payload до плана, udp_len/dht_dn —
+                // в UDP-ветке, synack — на исходящем SYN.
+                Action::UdpLen { .. }
+                | Action::DhtDn { .. }
+                | Action::HttpDomcase { .. }
+                | Action::HttpHostcase { .. }
+                | Action::HttpMethodeol { .. }
+                | Action::HttpUnixeol { .. }
+                | Action::Synack { .. } => {}
                 Action::IpfragUdp { .. } | Action::WgFake { .. } => {}
                 // wssize исполняется движком отдельно (нужен учёт состояния
                 // потока), в план этапа не входит.
@@ -743,6 +1031,8 @@ impl Strategy {
                     | Action::QuicUpgrade { .. }
                     | Action::IpfragUdp { .. }
                     | Action::WgFake { .. }
+                    | Action::UdpLen { .. }
+                    | Action::DhtDn { .. }
             )
         })
     }
@@ -820,6 +1110,62 @@ impl Strategy {
             }
         }
         result
+    }
+
+    /// Параметры `udp_len`, если действие задано:
+    /// `(increment, min, max, pattern_bytes, pattern_offset, payload_filter)`.
+    pub fn udp_len_config(
+        &self,
+    ) -> Option<(i32, Option<usize>, Option<usize>, Vec<u8>, usize, Option<String>)> {
+        self.actions.iter().find_map(|action| match action {
+            Action::UdpLen {
+                increment,
+                min,
+                max,
+                pattern,
+                pattern_offset,
+                payload,
+            } => Some((
+                *increment,
+                *min,
+                *max,
+                match pattern {
+                    Some(name) if !name.is_empty() => load_pattern_blob(name),
+                    _ => Vec::new(),
+                },
+                *pattern_offset,
+                payload.clone(),
+            )),
+            _ => None,
+        })
+    }
+
+    /// Параметр `dht_dn` (dn, фильтр payload), если действие задано.
+    pub fn dht_dn_config(&self) -> Option<(u32, Option<String>)> {
+        self.actions.iter().find_map(|action| match action {
+            Action::DhtDn { dn, payload } => Some((*dn, payload.clone())),
+            _ => None,
+        })
+    }
+
+    /// Включено ли действие `synack`.
+    pub fn has_synack(&self) -> bool {
+        self.actions
+            .iter()
+            .any(|a| matches!(a, Action::Synack { .. }))
+    }
+
+    /// Есть ли в стратегии хотя бы один HTTP-мод.
+    pub fn has_http_mod(&self) -> bool {
+        self.actions.iter().any(|a| {
+            matches!(
+                a,
+                Action::HttpDomcase { .. }
+                    | Action::HttpHostcase { .. }
+                    | Action::HttpMethodeol { .. }
+                    | Action::HttpUnixeol { .. }
+            )
+        })
     }
 }
 

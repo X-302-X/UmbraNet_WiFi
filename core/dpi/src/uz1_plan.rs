@@ -323,6 +323,9 @@ impl Uz1Plan {
             fake_each_part_reversed: false,
             host_fake_split: None,
             tls_sni: None,
+            multidisorder: false,
+            tls_mod: None,
+            tcpseg: None,
         };
 
         // Позиция разреза: в Uz1 это split-pos. Без неё multisplit режет середину.
