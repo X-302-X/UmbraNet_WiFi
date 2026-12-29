@@ -70,6 +70,9 @@ fn desync_multisplit_disorder_and_fake_work() {
         overlap_pattern: Vec::new(),
         ip_id_zero: false,
         fake_each_part: false,
+        fake_each_part_reversed: false,
+        host_fake_split: None,
+            tls_sni: None,
     };
 
     let packets = apply_desync(&raw, &plan).expect("desync should succeed");
@@ -93,7 +96,7 @@ fn desync_multisplit_disorder_and_fake_work() {
 #[test]
 fn fake_md5sig_adds_tcp_option_19() {
     let raw = build_ipv4_tcp_packet(b"hello");
-    let fake = build_fake_tcp(&raw, &[Fooling::Md5Sig], &[]).unwrap();
+    let fake = build_fake_tcp(&raw, &[Fooling::Md5Sig], &[], None).unwrap();
     let data_offset = fake[32] >> 4;
     assert!(data_offset > 5);
     assert!(verify_tcp(&fake).is_ok());

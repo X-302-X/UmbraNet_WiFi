@@ -17,8 +17,18 @@ impl Action {
             | Action::TlsRecordSplit { payload, .. }
             | Action::SeqOverlap { payload, .. }
             | Action::UdpFake { payload, .. }
-            | Action::FakeDs { payload, .. } => payload.as_deref(),
-            Action::PassThrough | Action::LegacyUz1 { .. } | Action::LuaDesync { .. } => None,
+            | Action::FakeDs { payload, .. }
+            | Action::HostFakeSplit { payload, .. }
+            | Action::IpfragUdp { payload, .. } => payload.as_deref(),
+            Action::PassThrough
+            | Action::LegacyUz1 { .. }
+            | Action::LuaDesync { .. }
+            | Action::Syndata { .. }
+            | Action::Oob { .. }
+            | Action::SynackSplit { .. }
+            | Action::QuicUpgrade { .. }
+            | Action::WgFake { .. }
+            | Action::Wssize { .. } => None,
         }
     }
 }
@@ -119,6 +129,10 @@ pub enum Action {
         /// действие выполняется для любого типа (поведение без фильтра).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         payload: Option<String>,
+        /// Подмена SNI во фальшивом TLS ClientHello (`sni=` в zapret2).
+        /// Длина имени может отличаться: служебные поля длин пересчитываются.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sni: Option<String>,
     },
     Split {
         positions: Vec<StrategySplitPos>,
@@ -155,6 +169,56 @@ pub enum Action {
         /// детекта движка.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         payload: Option<String>,
+        /// Фейковый QUIC Initial из встроенного набора (`blob=quic_google`);
+        /// подставляется вместо копии оригинала только для QUIC Initial.
+        /// Неизвестное имя — ошибка разбора стратегии.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        blob: Option<String>,
+    },
+    /// quic_upgrade (Flowseal): перед исходящим QUIC v1 Initial отправляется
+    /// фейковый QUIC v2 Long Header с теми же connection ID.
+    QuicUpgrade {
+        #[serde(default)]
+        fooling: Vec<StrategyFooling>,
+    },
+    /// IP-фрагментация UDP-датаграммы (zapret2 `ipfrag`, `ipfrag_pos_udp`):
+    /// оригинал делится на два IP-фрагмента по границе `pos` от начала
+    /// UDP-заголовка. `pos` кратен 8 и не меньше 8. `disorder` — фрагменты
+    /// в обратном порядке (как `ipfrag_disorder`).
+    IpfragUdp {
+        #[serde(default = "default_ipfrag_pos_udp")]
+        pos: usize,
+        #[serde(default)]
+        disorder: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload: Option<String>,
+    },
+    /// wg_fake: decoy «WG handshake initiation» перед настоящим исходящим
+    /// handshake (zapret2 `filter-l7=wireguard`). Fooling по умолчанию НЕТ:
+    /// decoy должен дойти до DPI (ttl/badsum убьёт его раньше DPI).
+    WgFake {
+        #[serde(default = "default_udp_repeats")]
+        repeats: u8,
+        #[serde(default)]
+        fooling: Vec<StrategyFooling>,
+    },
+    /// wssize: принудительное занижение TCP receive window и множителя
+    /// window scale исходящих пакетов (аналог `wssize` в zapret2). Сервер
+    /// вынужден слать мелкие сегменты, пока DPI inspecting отвечает, —
+    /// способ для очень слабых соединений, медленный по природе.
+    ///
+    /// Движок применяет действие только к потокам, чей адрес сервера уже
+    /// связан с доменом из hostlist (см. движок): первый «холодный» SYN
+    /// не изменяется. Занижение заканчивается при первом входящем пакете
+    /// с данными; дальше окно растёт по множителю `2^(scale-1)` на каждый
+    /// чистый ACK (компенсация), пока не достигнет 65535.
+    /// `wsize` — окно (1..=65535), `scale` — множитель (0..=14);
+    /// увеличение масштаба блокируется, как в zapret2.
+    Wssize {
+        #[serde(default = "default_wssize")]
+        wsize: u16,
+        #[serde(default = "default_wssize_scale")]
+        scale: u8,
     },
     /// `fakedsplit` (upstream-формат): подделка перед каждой настоящей частью.
     ///
@@ -171,6 +235,9 @@ pub enum Action {
         repeats: u8,
         #[serde(default)]
         fooling: Vec<StrategyFooling>,
+        /// `fakeddisorder`: части в обратном порядке, seqovl на второй части.
+        #[serde(default)]
+        disorder: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         payload: Option<String>,
     },
@@ -183,6 +250,65 @@ pub enum Action {
         repeats: u8,
         payload: Vec<u8>,
     },
+    /// Фаза 0: дописать данные в исходящий SYN (zapret2, `syndata`).
+    /// Пустой `payload` — 16 нулевых байт, как в эталоне.
+    Syndata {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        payload: Vec<u8>,
+        #[serde(default)]
+        fooling: Vec<StrategyFooling>,
+    },
+    /// OOB (zapret2): сдвиг seq на 1 в рукопожатии и вставка
+    /// одного байта с флагом URG в первый исходящий пакет с данными.
+    Oob {
+        /// `b` (по умолчанию) | `e` | маркер (sld, host, offset:N, ...)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        urp: Option<String>,
+        /// Байт OOB, по умолчанию 0x00.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        byte: Option<u8>,
+    },
+    /// Фаза 0 по входящему SYN-ACK: вместо него послать SYN, SYN+ACK
+    /// или ACK+SYN (по явному включению, входящие пакеты по умолчанию
+    /// не трогаются).
+    SynackSplit {
+        mode: SynackSplitMode,
+    },
+    /// `hostfakesplit` (zapret2): разрез по границам Host/SNI,
+    /// фейковые hostname той же длины между настоящими частями.
+    HostFakeSplit {
+        /// Шаблон поддельного hostname (`host=www.google.com`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host: Option<String>,
+        /// Дополнительный разрез внутри hostname.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        midhost: Option<StrategySplitPos>,
+        /// Разрез хвоста; половинки уходят в обратном порядке.
+        /// `offset` = usize::MAX соответствует маркеру `-1`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        disorder_after: Option<StrategySplitPos>,
+        #[serde(default)]
+        nofake1: bool,
+        #[serde(default)]
+        nofake2: bool,
+        #[serde(default = "default_repeats")]
+        repeats: u8,
+        #[serde(default)]
+        fooling: Vec<StrategyFooling>,
+        #[serde(default)]
+        ip_id_zero: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload: Option<String>,
+    },
+}
+
+/// Режим `synack_split` (zapret2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SynackSplitMode {
+    Syn,
+    Synack,
+    Acksyn,
 }
 
 fn default_repeats() -> u8 {
@@ -191,6 +317,18 @@ fn default_repeats() -> u8 {
 
 fn default_udp_repeats() -> u8 {
     6
+}
+
+fn default_ipfrag_pos_udp() -> usize {
+    8
+}
+
+fn default_wssize() -> u16 {
+    1
+}
+
+fn default_wssize_scale() -> u8 {
+    1
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -235,6 +373,38 @@ impl Strategy {
         for action in &strategy.actions {
             if let Some(filter) = action.payload_filter() {
                 validate_payload_filter(filter)?;
+            }
+            if let Action::UdpFake {
+                blob: Some(name), ..
+            } = action
+            {
+                if crate::traffic::fakes::quic_blob(name).is_none() {
+                    return Err(format!("Неизвестный встроенный блоб: {name}"));
+                }
+            }
+            if let Action::IpfragUdp { pos, .. } = action {
+                if *pos < 8 || pos % 8 != 0 || *pos > 9000 {
+                    return Err("ipfrag_udp: pos должен быть кратен 8, в диапазоне 8..=9000".into());
+                }
+            }
+            if let Action::WgFake { repeats, .. } = action {
+                if *repeats > 32 {
+                    return Err("wg_fake: repeats не больше 32".into());
+                }
+            }
+            if let Action::Wssize { wsize, scale } = action {
+                if *wsize == 0 {
+                    return Err("wssize: wsize не меньше 1".into());
+                }
+                if *scale > 14 {
+                    return Err("wssize: scale не больше 14".into());
+                }
+            }
+            if let Action::Fake {
+                sni: Some(name), ..
+            } = action
+            {
+                validate_sni(name)?;
             }
         }
         Ok(strategy)
@@ -326,7 +496,7 @@ impl Strategy {
         self.actions
             .iter()
             .filter(|a| {
-                !matches!(a, Action::UdpFake { .. })
+                !matches!(a, Action::UdpFake { .. } | Action::IpfragUdp { .. })
                     && matches!(a.payload_filter(), Some(f) if !payload_matches(f, payload))
             })
             .count()
@@ -367,6 +537,9 @@ impl Strategy {
             overlap_pattern: Vec::new(),
             ip_id_zero: false,
             fake_each_part: false,
+            fake_each_part_reversed: false,
+            host_fake_split: None,
+            tls_sni: None,
         };
         for action in &self.actions {
             if !payload_allowed(action.payload_filter(), Some(payload)) {
@@ -377,10 +550,13 @@ impl Strategy {
             match action {
                 Action::PassThrough | Action::LegacyUz1 { .. } => {}
                 Action::Fake {
-                    repeats, fooling, ..
+                    repeats, fooling, sni, ..
                 } => {
                     plan.fake = true;
                     plan.fake_repeats = (*repeats).max(1);
+                    if plan.tls_sni.is_none() {
+                        plan.tls_sni.clone_from(sni);
+                    }
                     for f in fooling {
                         let mapped = match *f {
                             StrategyFooling::Ttl(t) => Fooling::Ttl(t),
@@ -423,9 +599,11 @@ impl Strategy {
                     pattern,
                     repeats,
                     fooling,
+                    disorder,
                     ..
                 } => {
                     plan.fake_each_part = true;
+                    plan.fake_each_part_reversed = *disorder;
                     plan.fake_repeats = (*repeats).max(1);
                     plan.seq_overlap = Some(*bytes);
                     plan.overlap_pattern = match pattern {
@@ -465,12 +643,57 @@ impl Strategy {
                         _ => Vec::new(),
                     };
                 }
-                Action::UdpFake { .. } => {}
+                Action::UdpFake { .. } | Action::QuicUpgrade { .. } => {}
+                Action::IpfragUdp { .. } | Action::WgFake { .. } => {}
+                // wssize исполняется движком отдельно (нужен учёт состояния
+                // потока), в план этапа не входит.
+                Action::Wssize { .. } => {}
                 Action::LuaDesync { .. } => {
                     // LuaDesync обрабатывается в engine.rs напрямую
                     plan.fake = true;
                     plan.fake_repeats = 1;
                     plan.fooling.push(Fooling::Ttl(1)); // заглушка
+                }
+                Action::Syndata { .. } | Action::Oob { .. } | Action::SynackSplit { .. } => {
+                    // Фаза 0: обрабатывается в engine.rs до построения плана
+                }
+                Action::HostFakeSplit {
+                    host,
+                    midhost,
+                    disorder_after,
+                    nofake1,
+                    nofake2,
+                    repeats,
+                    fooling,
+                    ip_id_zero,
+                    ..
+                } => {
+                    plan.host_fake_split = Some(crate::traffic::desync::HostFakeSplitPlan {
+                        host_template: host.clone(),
+                        midhost: midhost.as_ref().map(map_split_pos),
+                        disorder_after: disorder_after.as_ref().map(map_split_pos),
+                        nofake1: *nofake1,
+                        nofake2: *nofake2,
+                    });
+                    plan.fake_repeats = (*repeats).max(1);
+                    plan.ip_id_zero = plan.ip_id_zero || *ip_id_zero;
+                    for f in fooling {
+                        let mapped = match *f {
+                            StrategyFooling::Ttl(t) => Fooling::Ttl(t),
+                            StrategyFooling::AutoTtl { delta, min, max } => {
+                                let ttl = server_ttl
+                                    .map(|st| auto_ttl(st, delta, min, max))
+                                    .unwrap_or(min.max(1));
+                                Fooling::Ttl(ttl)
+                            }
+                            StrategyFooling::BadSum => Fooling::BadSum,
+                            StrategyFooling::BadSeq(d) => Fooling::BadSeq(d),
+                            StrategyFooling::Md5Sig => Fooling::Md5Sig,
+                            StrategyFooling::TcpTs(n) => Fooling::TcpTs(n),
+                            StrategyFooling::LuaDesync { .. } => Fooling::Ttl(1),
+                        };
+                        plan.fooling.push(mapped);
+                    }
                 }
             }
         }
@@ -508,6 +731,116 @@ impl Strategy {
         }
         result
     }
+
+    /// Есть ли в стратегии хоть одно явное UDP-действие. Пока стратегия не
+    /// упоминает UDP вообще, движок подставляет фейки по умолчанию
+    /// (6 × ttl 3); явная конфигурация отключает этот скрытый дефолт.
+    pub fn udp_explicitly_configured(&self) -> bool {
+        self.actions.iter().any(|a| {
+            matches!(
+                a,
+                Action::UdpFake { .. }
+                    | Action::QuicUpgrade { .. }
+                    | Action::IpfragUdp { .. }
+                    | Action::WgFake { .. }
+            )
+        })
+    }
+
+    /// Имя встроенного QUIC-блоба для `udp_fake blob=...`, если задано.
+    pub fn udp_fake_blob(&self) -> Option<String> {
+        self.actions.iter().find_map(|action| match action {
+            Action::UdpFake { blob, .. } => blob.clone(),
+            _ => None,
+        })
+    }
+
+    /// Fooling для действия `quic_upgrade`, если оно задано.
+    pub fn quic_upgrade(&self) -> Option<Vec<Fooling>> {
+        let mut result = None;
+        for action in &self.actions {
+            if let Action::QuicUpgrade { fooling } = action {
+                let mapped = fooling
+                    .iter()
+                    .filter_map(|f| match *f {
+                        StrategyFooling::Ttl(t) => Some(Fooling::Ttl(t)),
+                        StrategyFooling::AutoTtl { min, .. } => Some(Fooling::Ttl(min.max(1))),
+                        StrategyFooling::BadSum => Some(Fooling::BadSum),
+                        StrategyFooling::TcpTs(n) => Some(Fooling::TcpTs(n)),
+                        // BadSeq/Md5Sig имеют смысл только для TCP.
+                        StrategyFooling::BadSeq(_) | StrategyFooling::Md5Sig => None,
+                        StrategyFooling::LuaDesync { .. } => None,
+                    })
+                    .collect();
+                // Без явного fooling пакет уходит с валидной контрольной суммой,
+                // чтобы DPI гарантированно разобрал фейковый v2 заголовок.
+                result = Some(mapped);
+            }
+        }
+        result
+    }
+
+    /// (pos, disorder, payload-фильтр) для `ipfrag_udp`, если действие задано.
+    pub fn ipfrag_udp(&self) -> Option<(usize, bool, Option<String>)> {
+        self.actions.iter().find_map(|action| match action {
+            Action::IpfragUdp {
+                pos,
+                disorder,
+                payload,
+            } => Some((*pos, *disorder, payload.clone())),
+            _ => None,
+        })
+    }
+
+    /// (wsize, scale) для `wssize`, если действие задано.
+    pub fn wssize_config(&self) -> Option<(u16, u8)> {
+        self.actions.iter().find_map(|action| match action {
+            Action::Wssize { wsize, scale } => Some((*wsize, *scale)),
+            _ => None,
+        })
+    }
+
+    /// (repeats, fooling) для `wg_fake`, если действие задано.
+    pub fn wg_fake(&self) -> Option<(u8, Vec<Fooling>)> {
+        let mut result = None;
+        for action in &self.actions {
+            if let Action::WgFake { repeats, fooling } = action {
+                let mapped = fooling
+                    .iter()
+                    .filter_map(|f| match *f {
+                        StrategyFooling::Ttl(t) => Some(Fooling::Ttl(t)),
+                        StrategyFooling::AutoTtl { min, .. } => Some(Fooling::Ttl(min.max(1))),
+                        StrategyFooling::BadSum => Some(Fooling::BadSum),
+                        StrategyFooling::TcpTs(n) => Some(Fooling::TcpTs(n)),
+                        StrategyFooling::BadSeq(_) | StrategyFooling::Md5Sig => None,
+                        StrategyFooling::LuaDesync { .. } => None,
+                    })
+                    .collect();
+                result = Some(((*repeats).max(1), mapped));
+            }
+        }
+        result
+    }
+}
+
+/// Имя хоста для `sni=` в fake TLS: как в DNS, без схемы и пути.
+fn validate_sni(name: &str) -> Result<(), String> {
+    if name.is_empty() || name.len() > 253 {
+        return Err("fake sni: длина имени должна быть 1..=253".into());
+    }
+    for label in name.split('.') {
+        if label.is_empty()
+            || label.len() > 63
+            || label.starts_with('-')
+            || label.ends_with('-')
+            || !label
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-')
+        {
+            return Err(format!("fake sni: недопустимая часть имени: {label:?}"));
+        }
+    }
+    Ok(())
 }
 
 fn map_split_pos(p: &StrategySplitPos) -> SplitPos {

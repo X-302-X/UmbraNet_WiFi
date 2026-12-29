@@ -131,7 +131,8 @@ fn hostlist_and_ipset_filtering() {
 }
 
 #[test]
-fn safe_default_is_pass_through_and_existing_selection_is_preserved() {
+fn safe_default_falls_back_to_pass_through_when_uz1_next_is_missing() {
+    // Без uz1-next свежая установка откатывается к безопасной pass-through.
     let dir = temp_dir("safe-default");
     write(
         &dir,
@@ -150,6 +151,33 @@ fn safe_default_is_pass_through_and_existing_selection_is_preserved() {
     );
     p.select("aaa-active").unwrap();
     assert_eq!(p.ensure_selected().unwrap().as_deref(), Some("aaa-active"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fresh_install_prefers_uz1_next_over_pass_through() {
+    // Свежая установка: уз1-next есть и валиден — выбирается он,
+    // а не pass-through, и выбор сохраняется при перезапуске.
+    let dir = temp_dir("uz1-next-default");
+    write(
+        &dir,
+        "pass-through.json",
+        r#"{"version":1,"id":"pass-through","name":"Safe","actions":["pass_through"]}"#,
+    );
+    write(
+        &dir,
+        "uz1-next.json",
+        r#"{"version":1,"id":"uz1-next","name":"Uz1 Next","actions":[{"udp_fake":{"repeats":2,"fooling":[{"ttl":2},"bad_sum"],"payload":"quic_initial","blob":"quic_google"}}]}"#,
+    );
+    let p = Profiles::load(&dir).unwrap();
+    assert_eq!(
+        p.ensure_selected().unwrap().as_deref(),
+        Some("uz1-next"),
+        "свежая установка без существующего выбора должна выбрать уз1-next"
+    );
+    // Файл выбора создан, при повторном открытии выбор тот же.
+    let p2 = Profiles::load(&dir).unwrap();
+    assert_eq!(p2.ensure_selected().unwrap().as_deref(), Some("uz1-next"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

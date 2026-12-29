@@ -19,7 +19,7 @@ pub enum Evidence {
 ///
 /// Имена вариантов в `as_str()` совпадают с эталонными именами типов:
 /// `tls_client_hello`, `http_req`, `quic_initial`, `discord_ip_discovery`,
-/// `stun`, `unknown`, `empty`.
+/// `stun`, `wireguard`, `unknown`, `empty`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum L7Payload {
     TlsClientHello,
@@ -27,6 +27,8 @@ pub enum L7Payload {
     QuicInitial,
     DiscordIpDiscovery,
     Stun,
+    /// Любое распознанное сообщение WireGuard (zapret2, `filter-l7=wireguard`).
+    WireGuard,
     Unknown,
     Empty,
 }
@@ -40,6 +42,7 @@ impl L7Payload {
             L7Payload::QuicInitial => "quic_initial",
             L7Payload::DiscordIpDiscovery => "discord_ip_discovery",
             L7Payload::Stun => "stun",
+            L7Payload::WireGuard => "wireguard",
             L7Payload::Unknown => "unknown",
             L7Payload::Empty => "empty",
         }
@@ -106,6 +109,9 @@ pub fn classify_udp_payload(payload: &[u8]) -> L7Payload {
     if is_quic_initial(payload) {
         return L7Payload::QuicInitial;
     }
+    if super::wireguard::is_wireguard_message(payload) {
+        return L7Payload::WireGuard;
+    }
     match inspect_udp(payload) {
         UdpEvidence::DiscordIpDiscovery(_) => L7Payload::DiscordIpDiscovery,
         UdpEvidence::Stun => L7Payload::Stun,
@@ -150,7 +156,7 @@ pub fn payload_allowed(filter: Option<&str>, current: Option<L7Payload>) -> bool
 /// Валидация фильтра `payload=` при разборе стратегии: ранняя ошибка
 /// вместо молчаливо несовпадающего типа.
 pub fn validate_payload_filter(filter: &str) -> Result<(), String> {
-    const KNOWN: [&str; 9] = [
+    const KNOWN: [&str; 10] = [
         "all",
         "known",
         "empty",
@@ -160,6 +166,7 @@ pub fn validate_payload_filter(filter: &str) -> Result<(), String> {
         "quic_initial",
         "discord_ip_discovery",
         "stun",
+        "wireguard",
     ];
     let trimmed = filter.trim();
     let body = trimmed
@@ -266,17 +273,19 @@ fn parse_tls(bytes: &[u8]) -> Option<Evidence> {
     if bytes.len() < 5 || bytes[0] != 22 || bytes[1] != 3 {
         return None;
     }
-    let len = word(&bytes[3..5]);
-    if bytes.len() < 5 + len {
-        return None;
-    }
-    let mut record = &bytes[5..5 + len];
+    let rec_len = word(&bytes[3..5]);
+    // Запись ClientHello больше одного сегмента (постквантовые key_share ~1.6 КБ):
+    // разбираем доступный префикс, SNI почти наверняка в первой части.
+    let split = bytes.len() < 5 + rec_len;
+    let record_end = 5 + rec_len.min(bytes.len() - 5);
+    let mut record = &bytes[5..record_end];
     let head = take(&mut record, 4)?;
     if head[0] != 1 {
         return None;
     }
     let handshake_len = ((head[1] as usize) << 16) | ((head[2] as usize) << 8) | head[3] as usize;
-    let mut hello = take(&mut record, handshake_len)?;
+    let hello_len = handshake_len.min(record.len());
+    let mut hello = take(&mut record, hello_len)?;
     take(&mut hello, 2 + 32)?;
     let n = u8_len(&mut hello)?;
     take(&mut hello, n)?;
@@ -291,17 +300,23 @@ fn parse_tls(bytes: &[u8]) -> Option<Evidence> {
     }
     take(&mut hello, n)?;
     let n = u16_len(&mut hello)?;
-    let mut extensions = take(&mut hello, n)?;
-    if !hello.is_empty() {
+    // Список расширений может быть обрезан сегментацией — берём доступную часть.
+    let available = n.min(hello.len());
+    let mut extensions = take(&mut hello, available)?;
+    if !split && !hello.is_empty() {
         return None;
     }
     let mut host = None;
     let mut ech = false;
     let mut saw_sni = false;
-    while !extensions.is_empty() {
+    while extensions.len() >= 4 {
         let ty = u16_len(&mut extensions)?;
         let n = u16_len(&mut extensions)?;
-        let mut data = take(&mut extensions, n)?;
+        // Расширение целиком не поместилось в сегмент — дальше не разобрать;
+        // то, что уже просмотрено (ech/sni), учитываем.
+        let Some(mut data) = take(&mut extensions, n) else {
+            break;
+        };
         if ty == 0xfe0d {
             ech = true;
         }
@@ -310,15 +325,22 @@ fn parse_tls(bytes: &[u8]) -> Option<Evidence> {
                 return None;
             }
             saw_sni = true;
-            let n = u16_len(&mut data)?;
-            let mut names = take(&mut data, n)?;
-            if !data.is_empty() || names.is_empty() {
+            let Some(n) = u16_len(&mut data) else {
+                break;
+            };
+            let available = n.min(data.len());
+            let Some(mut names) = take(&mut data, available) else {
+                break;
+            };
+            if !split && (!data.is_empty() || names.is_empty()) {
                 return None;
             }
-            while !names.is_empty() {
+            while names.len() >= 3 {
                 let kind = take(&mut names, 1)?[0];
                 let n = u16_len(&mut names)?;
-                let name = take(&mut names, n)?;
+                let Some(name) = take(&mut names, n) else {
+                    break;
+                };
                 if kind == 0 {
                     if host.is_some() {
                         return None;

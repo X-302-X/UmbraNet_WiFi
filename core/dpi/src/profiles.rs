@@ -122,10 +122,21 @@ impl Profiles {
             .map_err(|e| format!("Не удалось сохранить выбор стратегии: {e}"))
     }
 
-    /// По умолчанию только явная pass-through стратегия. Без неё не выбираем
-    /// активный профиль автоматически; существующий выбор не перезаписываем.
+    /// По умолчанию свежая установка выбирает уз1-next (ожидаемое поведение:
+    /// первый «Старт» включает обход YouTube). Без уз1-next — только явная
+    /// pass-through; без неё активный профиль не выбирается автоматически.
+    /// Существующий выбор не перезаписываем.
     pub fn ensure_selected(&self) -> Result<Option<String>, String> {
         if let Some(id) = self.selected_id() {
+            return Ok(Some(id));
+        }
+        // Свежая установка сразу выбирает уз1-next: кнопка «Старт» обязана
+        // включать реальный обход YouTube, а не молчаливый no-op.
+        // Без уз1-next откатываемся к безопасной pass-through; без обеих —
+        // выбор не делаем. Существующий выбор никогда не перезаписываем.
+        if let Some(next) = self.get("uz1-next") {
+            let id = next.id.clone();
+            self.select(&id)?;
             return Ok(Some(id));
         }
         let Some(safe) = self.get("pass-through").filter(|s| s.is_pass_through()) else {

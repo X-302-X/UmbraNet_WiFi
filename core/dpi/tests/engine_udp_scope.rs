@@ -2,7 +2,11 @@
 //!
 //! Раньше UDP не обрабатывался никогда (глобальный запрет). Теперь право на
 //! обработку даёт привязка по TCP-сессии: адрес, на который браузер отправил
-//! ClientHello нужного домена, считается «своим» для QUIC/STUN.
+//! ClientHello нужного домена, считается «своим» для QUIC.
+//!
+//! Исключение — голосовой handshake Discord (IP Discovery / STUN): он
+//! однозначен по сигнатуре и не требует привязки (адрес голосового сервера
+//! SNI не несёт). Фейк по сигнатуре включён в движок явно.
 
 use umbranet_dpi::{
     engine::Engine,
@@ -101,14 +105,34 @@ fn engine(list: &[&str], set: IpSet) -> Engine {
 #[test]
 fn udp_is_untouched_without_a_tcp_binding() {
     let mut engine = engine(&["youtube.com"], IpSet::from_lines(["203.0.113.53"]));
-    for raw in [udp(&quic_initial(), 443), udp(&stun(), 50001)] {
+    // QUIC и не-голосовой мусор на голосовых портах: без привязки не трогаем.
+    for raw in [
+        udp(&quic_initial(), 443),
+        udp(&[0x10; 16], 50001),
+    ] {
         assert_eq!(
             engine.process_packet(&raw, true),
-            vec![raw],
+            vec![raw.clone()],
             "без привязки UDP обязан проходить без изменений"
         );
     }
     assert_eq!(engine.stats().udp_desynced, 0);
+}
+
+#[test]
+fn voice_signature_is_faked_without_a_tcp_binding() {
+    let mut engine = engine(&["youtube.com"], IpSet::from_lines(["203.0.113.53"]));
+    // Голосовой handshake Discord (STUN): фейкается по сигнатуре, привязка
+    // не требуется — адрес голосового сервера SNI не несёт.
+    let raw = udp(&stun(), 50001);
+    let out = engine.process_packet(&raw, true);
+    assert!(
+        out.len() > 1,
+        "голосовой handshake должен быть фейкнут по сигнатуре, получено {} пакетов",
+        out.len()
+    );
+    assert_eq!(out.last(), Some(&raw), "оригинал идёт последним неизменным");
+    assert_eq!(engine.stats().udp_desynced, 1);
 }
 
 #[test]

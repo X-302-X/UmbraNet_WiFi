@@ -100,6 +100,18 @@ fn udp_discord_discovery_request_and_response() {
 }
 
 #[test]
+fn udp_wireguard_message_is_wireguard() {
+    let mut init = vec![0u8; 148];
+    init[0] = 1;
+    assert_eq!(classify_udp_payload(&init), L7Payload::WireGuard);
+    let mut data = vec![0u8; 100];
+    data[0] = 4;
+    assert_eq!(classify_udp_payload(&data), L7Payload::WireGuard);
+    assert!(payload_matches("known", L7Payload::WireGuard));
+    assert!(payload_matches("wireguard", L7Payload::WireGuard));
+}
+
+#[test]
 fn udp_garbage_and_empty_are_classified() {
     assert_eq!(
         classify_udp_payload(&[0x30, 0x31, 0x32]),

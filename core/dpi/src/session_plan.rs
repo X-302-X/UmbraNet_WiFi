@@ -12,6 +12,10 @@ use crate::traffic::filter::{HostList, IpSet};
 pub struct SessionPlan {
     snapshot: Snapshot,
     domains: HostList,
+    /// Если задано, wssize применяется только к потокам на адреса, куда ушло
+    /// совпадение с scoped-доменом (например, googlevideo.com для YouTube).
+    /// Параллельно к эффективной стратегии добавляется `Action::Wssize`.
+    wssize_scope: Option<HostList>,
 }
 
 impl SessionPlan {
@@ -27,7 +31,31 @@ impl SessionPlan {
         let encoded = serde_json::to_string(&snapshot.strategy).map_err(|e| e.to_string())?;
         Strategy::from_json(&encoded)?;
         let domains = HostList::from_lines(snapshot.domains.iter().map(String::as_str));
-        Ok(Self { snapshot, domains })
+        Ok(Self {
+            snapshot,
+            domains,
+            wssize_scope: None,
+        })
+    }
+
+    /// Включить «Медленный режим YouTube»: wssize только для потоков, чья
+    /// привязка адреса подтверждена scoped-доменом. `None` — режим выключен.
+    pub fn with_wssize_scope(mut self, scope: Option<HostList>) -> Self {
+        self.wssize_scope = scope;
+        self
+    }
+
+    /// Стратегия для движка: при включённом scope добавляем wssize, если его нет.
+    /// Возвращает стратегию и флаг «wssize добавлен переключателем»: scope
+    /// применяется только в этом случае — явное действие wssize в стратегии
+    /// пользователя не сужается до YouTube молча.
+    fn effective_strategy(&self) -> (Strategy, bool) {
+        let mut strategy = self.snapshot.strategy.clone();
+        if self.wssize_scope.is_some() && strategy.wssize_config().is_none() {
+            strategy.actions.push(Action::Wssize { wsize: 1, scale: 1 });
+            return (strategy, true);
+        }
+        (strategy, false)
     }
 
     pub fn strategy(&self) -> &Strategy {
@@ -152,11 +180,12 @@ impl SessionPlan {
     /// Успех этой функции НЕ означает, что сетевой запуск безопасен.
     pub fn make_offline_engine(&self, auto: Option<AutoHostList>) -> Result<Engine, String> {
         self.check_known_limits()?;
-        Ok(Engine::with_autohostlist(
-            self.snapshot.strategy.clone(),
-            self.domains.clone(),
-            IpSet::default(),
-            auto,
-        ))
+        let (strategy, scoped) = self.effective_strategy();
+        let mut engine =
+            Engine::with_autohostlist(strategy, self.domains.clone(), IpSet::default(), auto);
+        if scoped {
+            engine.set_wssize_scope(self.wssize_scope.clone());
+        }
+        Ok(engine)
     }
 }

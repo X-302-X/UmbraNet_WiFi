@@ -320,6 +320,9 @@ impl Uz1Plan {
             // --ip-id=zero: у всех сегментов одного потока одинаковый IP ID.
             ip_id_zero: section.ip_id_zero,
             fake_each_part: false,
+            fake_each_part_reversed: false,
+            host_fake_split: None,
+            tls_sni: None,
         };
 
         // Позиция разреза: в Uz1 это split-pos. Без неё multisplit режет середину.

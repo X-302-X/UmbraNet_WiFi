@@ -493,7 +493,7 @@ fn install_with_confirmation(
         "core/dpi/driver/WinDivert.dll",
         "core/dpi/driver/WinDivert64.sys",
         "core/dpi/driver/loopback_probe.exe",
-        "strtegs_Uz/pass-through.json",
+        "strtegs_Uz/uz1-next.json",
     ] {
         if !target.join(file).is_file() {
             return Err(format!(
@@ -582,7 +582,7 @@ mod tests {
         assert_eq!(fs::read(&sentinel).unwrap(), b"do not overwrite");
         fs::remove_file(sentinel).unwrap();
         install_with_confirmation(&target.to_string_lossy(), false, PAYLOAD, |_, _| true).unwrap();
-        let strategy = target.join("strtegs_Uz/pass-through.json");
+        let strategy = target.join("strtegs_Uz/uz1-next.json");
         let custom = target.join("strtegs_Uz/custom.json");
         let selection = target.join("core/dpi/selection.json");
         fs::write(&strategy, b"user strategy").unwrap();

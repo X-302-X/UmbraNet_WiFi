@@ -157,9 +157,28 @@ fn tls_clienthello_sni_and_ech_are_distinguished() {
         Evidence::EncryptedClientHello
     );
     let full = hello("example.com", false);
+    // Сегментация может оборвать запись в любой точке. SNI распознаём, как
+    // только он виден целиком — даже если запись неполная (постквантовый
+    // ClientHello ~1.6 КБ не помещается в один TCP-сегмент).
+    let ext_len = u16::from_be_bytes([full[54], full[55]]) as usize;
+    let sni_end = 56 + ext_len;
     for len in 0..full.len() {
-        assert_eq!(inspect_tcp(&full[..len], true), Evidence::Unknown);
+        let expected = if len >= sni_end {
+            Evidence::TlsServerName("example.com".into())
+        } else {
+            Evidence::Unknown
+        };
+        assert_eq!(inspect_tcp(&full[..len], true), expected, "длина префикса {len}");
     }
+    // Сегмент обрезан ровно после SNI-расширения (запись неполная):
+    // имя всё равно распознаём.
+    let ech = hello("api.example.com", true);
+    let ext_len = u16::from_be_bytes([ech[54], ech[55]]) as usize;
+    let sni_end = 56 + ext_len;
+    assert_eq!(
+        inspect_tcp(&ech[..sni_end], true),
+        Evidence::TlsServerName("api.example.com".into())
+    );
     assert_eq!(inspect_tcp(&full, false), Evidence::Unknown);
 }
 #[test]
