@@ -7,8 +7,8 @@ use umbranet_dpi::strategy::{Action, Strategy};
 use umbranet_dpi::traffic::application::{classify_udp_payload, L7Payload};
 use umbranet_dpi::traffic::checksum::verify_tcp;
 use umbranet_dpi::traffic::desync::{
-    apply_desync, apply_tls_mod_with_seed, find_host_range, write_checksums, DesyncPlan,
-    Fooling, SplitPos, TcpSegPlan, TlsModOptions,
+    apply_desync, apply_tls_mod_with_seed, find_host_range, resolve_split_positions,
+    write_checksums, DesyncPlan, FakeGroupPlan, Fooling, SplitPos, TcpSegPlan, TlsModOptions,
 };
 use umbranet_dpi::traffic::filter::{HostList, IpSet};
 use umbranet_dpi::traffic::http_tamper::{
@@ -439,6 +439,153 @@ fn bundled_universal_prims_preset_parses() {
     assert!(s.has_http_mod());
     assert_eq!(s.udp_len_config().map(|(i, _, _, _, _, _)| i), Some(32));
     assert_eq!(s.dht_dn_config().map(|(dn, _)| dn), Some(3));
+}
+
+#[test]
+fn marker_deltas_resolve_against_sld_and_endhost() {
+    let hello = client_hello("www.youtube.com", &[0; 4]);
+    let (hs, he) = find_host_range(&hello).unwrap();
+    // www.youtube.com: SLD = "youtube" начинается с hs+4, его середина — hs+7.
+    let cuts = resolve_split_positions(
+        &hello,
+        &[
+            SplitPos::SldStart,
+            SplitPos::SldStartPlus(3),
+            SplitPos::MidSldPlus(2),
+            SplitPos::EndHostMinus(1),
+        ],
+    );
+    assert_eq!(cuts, vec![hs + 4, hs + 7, hs + 9, he - 1]);
+    // Старый маркер sld движка (середина всего hostname) не изменился.
+    assert_eq!(
+        resolve_split_positions(&hello, &[SplitPos::Sld]),
+        vec![hs + (he - hs) / 2]
+    );
+    assert_eq!(
+        resolve_split_positions(&hello, &[SplitPos::SldPlus(1)]),
+        vec![hs + (he - hs) / 2 + 1]
+    );
+}
+
+#[test]
+fn fake_bad_ack_and_ip_id_zero() {
+    let raw = tcp_packet(b"hello world from client", 0x18, 1000);
+    let plan = DesyncPlan {
+        splits: vec![SplitPos::Offset(5)],
+        fake: true,
+        fake_repeats: 1,
+        fooling: vec![
+            Fooling::BadSeq(-10000),
+            Fooling::BadAck(-66000),
+            Fooling::IpIdZero,
+        ],
+        ..Default::default()
+    };
+    let out = apply_desync(&raw, &plan).unwrap();
+    assert!(out.len() >= 3, "fake + два сегмента");
+    let fake = &out[0];
+    let tcp = parse_ip(fake).unwrap().tcp.unwrap();
+    assert_eq!(tcp.sequence, 1000u32.wrapping_sub(10000));
+    assert_eq!(tcp.acknowledgment, 2000u32.wrapping_sub(66000));
+    assert_eq!(&fake[4..6], &[0, 0], "IPv4 ID fake обнулён");
+    assert!(verify_tcp(fake).is_ok(), "чексуммы пересчитаны");
+}
+
+#[test]
+fn extra_fakes_chain_zero4_then_tls_mod_copy() {
+    let plan = DesyncPlan {
+        splits: vec![SplitPos::Offset(5)],
+        fake: true,
+        fake_repeats: 2,
+        fake_payload: vec![0u8; 4],
+        fooling: vec![Fooling::BadSeq(-10000)],
+        extra_fakes: vec![FakeGroupPlan {
+            payload: Vec::new(),
+            repeats: 1,
+            fooling: vec![Fooling::BadAck(-66000)],
+            tls_mod: Some(TlsModOptions {
+                rnd: true,
+                dupsid: true,
+                sni: Some("www.google.com".to_string()),
+                ..Default::default()
+            }),
+            sni: None,
+        }],
+        ..Default::default()
+    };
+    let hello = client_hello("www.youtube.com", &[7u8; 4]);
+    let raw = tcp_packet(&hello, 0x18, 5000);
+    let out = apply_desync(&raw, &plan).unwrap();
+    // zero4 x2, tls_mod-копия x1, затем сегменты оригинала.
+    assert_eq!(parse_ip(&out[0]).unwrap().payload, &[0u8; 4]);
+    assert_eq!(parse_ip(&out[1]).unwrap().payload, &[0u8; 4]);
+    let modded = parse_ip(&out[2]).unwrap().payload;
+    let (s, e) = find_host_range(modded).unwrap();
+    assert_eq!(&modded[s..e], b"www.google.com");
+    assert_ne!(&modded[11..43], &hello[11..43], "rnd поменял random");
+    for p in &out {
+        assert!(verify_tcp(p).is_ok());
+    }
+}
+
+#[test]
+fn bundled_universal_alt11_preset_plan_and_packets() {
+    let s = Strategy::from_json(include_str!("../../../strtegs_Uz/universal-alt11.json")).unwrap();
+    assert_eq!(s.id, "universal-alt11");
+    let plan = s
+        .to_desync_plan_for_port_with_payload(None, 443, L7Payload::TlsClientHello)
+        .unwrap();
+    assert_eq!(plan.fake_payload, vec![0u8; 4], "первая группа — zero4");
+    assert_eq!(plan.fake_repeats, 7);
+    assert!(plan.ip_id_zero);
+    assert_eq!(plan.extra_fakes.len(), 1);
+    assert_eq!(plan.extra_fakes[0].repeats, 6);
+    let tm = plan.extra_fakes[0].tls_mod.as_ref().unwrap();
+    assert!(tm.rnd && tm.dupsid);
+    assert_eq!(tm.sni.as_deref(), Some("www.google.com"));
+    assert_eq!(plan.seq_overlap, Some(600));
+    assert!(!plan.overlap_pattern.is_empty());
+
+    let hello = client_hello("www.youtube.com", &[1u8; 4]);
+    let raw = tcp_packet(&hello, 0x18, 9000);
+    let out = apply_desync(&raw, &plan).unwrap();
+    // 7 zero4 + 6 tls_mod + 4 сегмента multisplit.
+    assert_eq!(out.len(), 17);
+    for p in &out {
+        assert!(verify_tcp(p).is_ok());
+    }
+    assert_eq!(parse_ip(&out[0]).unwrap().payload, &[0u8; 4]);
+    assert_eq!(&out[0][4..6], &[0, 0], "fake ip_id=zero");
+    // Последний сегмент — хвост оригинала после endhost-1.
+    let (hs, he) = find_host_range(&hello).unwrap();
+    let segs = seg_payloads(&out[13..]);
+    assert_eq!(segs.len(), 4);
+    assert_eq!(segs[3].1, hello[he - 1..].to_vec());
+    // Первый сегмент: seqovl-образец + оригинал до начала SLD.
+    assert_eq!(segs[0].0, 9000 - 600);
+    assert_eq!(&segs[0].1[600..], &hello[..hs + 4]);
+}
+
+#[test]
+fn bundled_universal_general_preset_parses() {
+    let s =
+        Strategy::from_json(include_str!("../../../strtegs_Uz/universal-general.json")).unwrap();
+    assert_eq!(s.id, "universal-general");
+    let plan = s
+        .to_desync_plan_for_port_with_payload(None, 443, L7Payload::TlsClientHello)
+        .unwrap();
+    assert_eq!(plan.seq_overlap, Some(681));
+    assert_eq!(plan.splits, vec![SplitPos::Offset(1)]);
+    assert!(s.udp_fake().is_some());
+    assert_eq!(s.udp_len_config().map(|(i, _, _, _, _, _)| i), Some(32));
+}
+
+#[test]
+fn fake_unknown_blob_is_rejected() {
+    assert!(Strategy::from_json(
+        r#"{"version":1,"id":"t","name":"t","actions":[{"fake":{"blob":"no-such-blob"}}]}"#
+    )
+    .is_err());
 }
 
 // ---------- engine ----------

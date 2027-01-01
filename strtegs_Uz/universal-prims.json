@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "universal-prims",
-  "name": "Универсальный: HTTP tamper + QUIC udp_len + DHT (zapret2)",
+  "name": "Примитивы zapret2: только HTTP tamper + QUIC udp_len + DHT (диагностика)",
   "actions": [
     { "http_domcase": { "payload": "http_req" } },
     { "http_hostcase": { "spell": "hOsT", "payload": "http_req" } },

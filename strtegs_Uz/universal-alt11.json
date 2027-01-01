@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "id": "universal-alt11",
+  "name": "Универсальный ALT11: fake zero4+TLS + multisplit sld + QUIC/DHT",
+  "actions": [
+    {
+      "fake": {
+        "blob": "zero4",
+        "repeats": 7,
+        "fooling": [
+          { "bad_seq": -10000 },
+          { "bad_ack": -66000 },
+          "ip_id_zero"
+        ],
+        "payload": "tls_client_hello"
+      }
+    },
+    {
+      "fake": {
+        "repeats": 6,
+        "fooling": [
+          { "bad_seq": -10000 },
+          { "bad_ack": -66000 },
+          "ip_id_zero"
+        ],
+        "tls_mod": { "rnd": true, "dupsid": true, "sni": "www.google.com" },
+        "payload": "tls_client_hello"
+      }
+    },
+    {
+      "split": {
+        "positions": [
+          "sld_start",
+          { "sld_start_plus": 3 },
+          { "end_host_minus": 1 }
+        ],
+        "payload": "tls_client_hello,http_req"
+      }
+    },
+    {
+      "seq_overlap": {
+        "bytes": 600,
+        "pattern": "{bin}\\tls_clienthello_www_google_com.bin",
+        "payload": "tls_client_hello,http_req"
+      }
+    },
+    { "http_domcase": { "payload": "http_req" } },
+    { "http_hostcase": { "spell": "hOsT", "payload": "http_req" } },
+    { "http_unixeol": { "payload": "http_req" } },
+    { "http_methodeol": { "payload": "http_req" } },
+    {
+      "udp_fake": {
+        "repeats": 6,
+        "fooling": [{ "ttl": 2 }, "bad_sum"],
+        "payload": "quic_initial,discord_ip_discovery,stun",
+        "blob": "quic_google2"
+      }
+    },
+    { "udp_len": { "increment": 32, "min": 1200, "max": 1300, "payload": "quic_initial" } },
+    { "dht_dn": { "dn": 3, "payload": "dht" } }
+  ]
+}

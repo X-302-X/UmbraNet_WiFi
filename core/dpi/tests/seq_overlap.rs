@@ -43,6 +43,7 @@ fn plan(splits: Vec<SplitPos>, overlap: Option<usize>, pattern: Vec<u8>) -> Desy
             multidisorder: false,
             tls_mod: None,
             tcpseg: None,
+            extra_fakes: Vec::new(),
     }
 }
 

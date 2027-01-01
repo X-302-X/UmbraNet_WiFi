@@ -32,10 +32,39 @@ pub enum SplitPos {
     Offset(usize),
     /// Начало имени хоста (HTTP Host или TLS SNI).
     Host,
+    /// Начало имени хоста + N байт (`host+N` в zapret2).
+    HostPlus(usize),
+    /// Начало имени хоста − N байт.
+    HostMinus(usize),
     /// Конец имени хоста.
     EndHost,
+    /// Конец имени хоста + N байт (`endhost+N` в zapret2).
+    EndHostPlus(usize),
+    /// Конец имени хоста − N байт (`endhost-N` в zapret2, напр. `endhost-1`).
+    EndHostMinus(usize),
     /// Середина домена (SLD), чтобы разорвать имя хоста пополам.
+    ///
+    /// Историческое имя движка: это середина ВСЕГО hostname, а не zapret2
+    /// `sld` (там `sld` — начало метки второго уровня). Для точных
+    /// zapret2-маркеров ниже есть `SldStart`/`MidSld`.
     Sld,
+    /// Середина всего hostname + N байт.
+    SldPlus(usize),
+    /// Середина всего hostname − N байт.
+    SldMinus(usize),
+    /// Начало метки второго уровня (SLD): для `www.youtube.com` это
+    /// начало `youtube`, для `youtube.com` — начало `youtube`.
+    SldStart,
+    /// Начало SLD + N байт (`sld+N` в zapret2, напр. `sld+3`).
+    SldStartPlus(usize),
+    /// Начало SLD − N байт.
+    SldStartMinus(usize),
+    /// Середина метки второго уровня (`midsld` в zapret2).
+    MidSld,
+    /// Середина SLD + N байт (`midsld+N` в zapret2, напр. `midsld+2`).
+    MidSldPlus(usize),
+    /// Середина SLD − N байт.
+    MidSldMinus(usize),
     /// Сразу после HTTP-метода (например, после `GET `).
     Method,
     /// Середина payload.
@@ -51,6 +80,13 @@ pub enum Fooling {
     BadSum,
     /// Сдвиг sequence number (выход за TCP window сервера).
     BadSeq(i32),
+    /// Сдвиг acknowledgment number (`tcp_ack=N` в zapret2/Flowseal):
+    /// fake уходит с ACK вне окна сервера, сервер его отбрасывает,
+    /// а DPI успевает разобрать payload.
+    BadAck(i32),
+    /// Обнуление IPv4 ID (`ip_id=zero` в zapret2): у fake и/или сегментов
+    /// поля IP ID становятся нулевыми, как в Flowseal ALT11.
+    IpIdZero,
     /// Добавление TCP option 19 (MD5 Signature, 18 байт).
     Md5Sig,
     /// Прибавление N к значению TCP timestamp (`tcp_ts=N`, upstream).
@@ -123,6 +159,26 @@ pub struct DesyncPlan {
     /// `tcpseg` (zapret2): перед настоящими сегментами уходит дубликат
     /// одного диапазона payload отдельным сегментом со сдвинутым seq.
     pub tcpseg: Option<TcpSegPlan>,
+    /// Дополнительные группы fake-пакетов после основной (`fake`/`tls_mod`).
+    ///
+    /// В zapret2 профиль — цепочка lua-desync инстансов: сначала
+    /// `fake:blob=zero4…repeats=7`, потом `fake:tls_mod=…repeats=6`, потом
+    /// `multisplit`. Основная группа плана (fake/fake_repeats/fooling/
+    /// fake_payload/tls_mod) покрывает только первый инстанс, остальные
+    /// идут сюда по порядку и уходят перед настоящими сегментами.
+    pub extra_fakes: Vec<FakeGroupPlan>,
+}
+
+/// Одна группа fake-пакетов zapret2-цепочки (`fake:blob=…:repeats=…`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FakeGroupPlan {
+    /// Payload fake-пакета; пусто — копия настоящего payload
+    /// (с применением `tls_mod`, если задан).
+    pub payload: Vec<u8>,
+    pub repeats: u8,
+    pub fooling: Vec<Fooling>,
+    pub tls_mod: Option<TlsModOptions>,
+    pub sni: Option<String>,
 }
 
 /// Модификации fake TLS ClientHello (`tls_mod` в zapret2, C `TLSMod`).
@@ -207,6 +263,7 @@ impl Default for DesyncPlan {
             multidisorder: false,
             tls_mod: None,
             tcpseg: None,
+            extra_fakes: Vec::new(),
         }
     }
 }
@@ -268,7 +325,11 @@ pub fn load_overlap_pattern(name: &str) -> Vec<u8> {
         "quic_initial_www_google_com.bin" => {
             include_bytes!("../../tests/fixtures/uz1/quic_initial_www_google_com.bin").to_vec()
         }
-        "stun.bin" => include_bytes!("../../tests/fixtures/uz1/stun.bin").to_vec(),
+        "stun.bin" | "stun2.bin" => include_bytes!("../../tests/fixtures/uz1/stun.bin").to_vec(),
+        // `zero4` в Flowseal ALT11/ALT14: fake из четырёх нулевых байт
+        // (`--blob=zero4:0x00000000`): DPI видит мусорный payload до
+        // настоящего ClientHello, сервер такой fake отбрасывает.
+        "zero4" | "zero4.bin" => vec![0u8; 4],
         _ => Vec::new(),
     }
 }
@@ -769,25 +830,83 @@ fn find_http_method_end(payload: &[u8]) -> Option<usize> {
     None
 }
 
+/// Диапазон метки второго уровня (SLD) внутри hostname из `host_range`:
+/// предпоследняя метка (`youtube` в `www.youtube.com`), а при одном
+/// имени — весь hostname.
+fn sld_label_range(payload: &[u8], start: usize, end: usize) -> Option<(usize, usize)> {
+    let mut labels: Vec<(usize, usize)> = Vec::new();
+    let mut s = start;
+    for i in start..end {
+        if payload[i] == b'.' {
+            if i > s {
+                labels.push((s, i));
+            }
+            s = i + 1;
+        }
+    }
+    if end > s {
+        labels.push((s, end));
+    }
+    if labels.len() >= 2 {
+        Some(labels[labels.len() - 2])
+    } else {
+        labels.into_iter().next()
+    }
+}
+
+/// Разрешить маркер позиции в знаковое смещение от начала payload:
+/// дельта-варианты (`sld+3`, `endhost-1`, `midsld+2` в zapret2) считаются
+/// от базового маркера. Границы проверяет вызывающий.
+fn resolve_marker_offset(payload: &[u8], pos: &SplitPos) -> Option<i64> {
+    let (base, delta): (&SplitPos, i64) = match pos {
+        SplitPos::HostPlus(n) => (&SplitPos::Host, *n as i64),
+        SplitPos::HostMinus(n) => (&SplitPos::Host, -(*n as i64)),
+        SplitPos::EndHostPlus(n) => (&SplitPos::EndHost, *n as i64),
+        SplitPos::EndHostMinus(n) => (&SplitPos::EndHost, -(*n as i64)),
+        SplitPos::SldPlus(n) => (&SplitPos::Sld, *n as i64),
+        SplitPos::SldMinus(n) => (&SplitPos::Sld, -(*n as i64)),
+        SplitPos::SldStartPlus(n) => (&SplitPos::SldStart, *n as i64),
+        SplitPos::SldStartMinus(n) => (&SplitPos::SldStart, -(*n as i64)),
+        SplitPos::MidSldPlus(n) => (&SplitPos::MidSld, *n as i64),
+        SplitPos::MidSldMinus(n) => (&SplitPos::MidSld, -(*n as i64)),
+        other => (other, 0),
+    };
+    let host_range = find_host_range(payload);
+    let sld_range = host_range.and_then(|(s, e)| sld_label_range(payload, s, e));
+    let value = match base {
+        SplitPos::Offset(o) => Some(*o as i64),
+        SplitPos::Host => host_range.map(|(s, _)| s as i64),
+        SplitPos::EndHost => host_range.map(|(_, e)| e as i64),
+        SplitPos::Sld => host_range.map(|(s, e)| (s + (e - s) / 2) as i64),
+        SplitPos::SldStart => sld_range.map(|(s, _)| s as i64),
+        SplitPos::MidSld => sld_range.map(|(s, e)| (s + (e - s) / 2) as i64),
+        SplitPos::Method => find_http_method_end(payload).map(|v| v as i64),
+        SplitPos::Mid => Some((payload.len() / 2) as i64),
+        // Дельта-варианты уже развёрнуты выше в (база, дельта).
+        SplitPos::HostPlus(_)
+        | SplitPos::HostMinus(_)
+        | SplitPos::EndHostPlus(_)
+        | SplitPos::EndHostMinus(_)
+        | SplitPos::SldPlus(_)
+        | SplitPos::SldMinus(_)
+        | SplitPos::SldStartPlus(_)
+        | SplitPos::SldStartMinus(_)
+        | SplitPos::MidSldPlus(_)
+        | SplitPos::MidSldMinus(_) => None,
+    }?;
+    value.checked_add(delta)
+}
+
 /// Преобразует список `SplitPos` в отсортированные уникальные смещения внутри `1..payload.len()`.
 pub fn resolve_split_positions(payload: &[u8], positions: &[SplitPos]) -> Vec<usize> {
     if payload.len() <= 1 {
         return Vec::new();
     }
-    let host_range = find_host_range(payload);
     let mut cuts = Vec::new();
     for pos in positions {
-        let offset = match pos {
-            SplitPos::Offset(o) => Some(*o),
-            SplitPos::Host => host_range.map(|(s, _)| s),
-            SplitPos::EndHost => host_range.map(|(_, e)| e),
-            SplitPos::Sld => host_range.map(|(s, e)| s + (e - s) / 2),
-            SplitPos::Method => find_http_method_end(payload),
-            SplitPos::Mid => Some(payload.len() / 2),
-        };
-        if let Some(o) = offset {
-            if o > 0 && o < payload.len() {
-                cuts.push(o);
+        if let Some(o) = resolve_marker_offset(payload, pos) {
+            if o > 0 && (o as usize) < payload.len() {
+                cuts.push(o as usize);
             }
         }
     }
@@ -918,6 +1037,21 @@ pub fn build_fake_tcp_with_tls_mod(
                 ]);
                 let new_seq = seq.wrapping_add_signed(delta);
                 fake[ip_len + 4..ip_len + 8].copy_from_slice(&new_seq.to_be_bytes());
+            }
+            Fooling::BadAck(delta) => {
+                let ack = u32::from_be_bytes([
+                    fake[ip_len + 8],
+                    fake[ip_len + 9],
+                    fake[ip_len + 10],
+                    fake[ip_len + 11],
+                ]);
+                let new_ack = ack.wrapping_add_signed(delta);
+                fake[ip_len + 8..ip_len + 12].copy_from_slice(&new_ack.to_be_bytes());
+            }
+            Fooling::IpIdZero => {
+                if !ipv6 {
+                    fake[4..6].copy_from_slice(&0u16.to_be_bytes());
+                }
             }
             Fooling::BadSum => {
                 bad_sum = true;
@@ -1059,6 +1193,21 @@ fn build_segment(
                 ]);
                 let next = cur.wrapping_add_signed(delta);
                 seg[ip_len + 4..ip_len + 8].copy_from_slice(&next.to_be_bytes());
+            }
+            Fooling::BadAck(delta) => {
+                let cur = u32::from_be_bytes([
+                    seg[ip_len + 8],
+                    seg[ip_len + 9],
+                    seg[ip_len + 10],
+                    seg[ip_len + 11],
+                ]);
+                let next = cur.wrapping_add_signed(delta);
+                seg[ip_len + 8..ip_len + 12].copy_from_slice(&next.to_be_bytes());
+            }
+            Fooling::IpIdZero => {
+                if !ipv6 {
+                    seg[4..6].copy_from_slice(&0u16.to_be_bytes());
+                }
             }
             Fooling::BadSum => bad_sum = true,
             Fooling::Md5Sig => {}
@@ -1464,6 +1613,21 @@ pub fn apply_desync(raw: &[u8], plan: &DesyncPlan) -> Result<Vec<Vec<u8>>, Desyn
             )?);
         }
     }
+    // Дополнительные fake-группы цепочки (zapret2: zero4, затем tls_mod…).
+    for group in &plan.extra_fakes {
+        for _ in 0..group.repeats.max(1) {
+            if out.len() >= MAX_DESYNC_PACKETS {
+                return Err(DesyncError::TooManyPackets);
+            }
+            out.push(build_fake_tcp_with_tls_mod(
+                raw,
+                &group.fooling,
+                &group.payload,
+                group.sni.as_deref(),
+                group.tls_mod.as_ref(),
+            )?);
+        }
+    }
 
     if out.len() + segments.len() > MAX_DESYNC_PACKETS {
         return Err(DesyncError::TooManyPackets);
@@ -1856,15 +2020,11 @@ pub fn add_tcp_flag(raw: &[u8], flag: u8) -> Result<Vec<u8>, DesyncError> {
 /// в отличие от `resolve_split_positions`, здесь разрешён и 0
 /// (начало payload), и конец payload как граница.
 pub fn resolve_range_pos(payload: &[u8], pos: &SplitPos) -> Option<usize> {
-    let host_range = find_host_range(payload);
-    let value = match pos {
-        SplitPos::Offset(o) => Some(*o),
-        SplitPos::Host => host_range.map(|(s, _)| s),
-        SplitPos::EndHost => host_range.map(|(_, e)| e),
-        SplitPos::Sld => host_range.map(|(s, e)| s + (e - s) / 2),
-        SplitPos::Method => find_http_method_end(payload),
-        SplitPos::Mid => Some(payload.len() / 2),
-    }?;
+    let value = resolve_marker_offset(payload, pos)?;
+    if value < 0 {
+        return None;
+    }
+    let value = value as usize;
     (value <= payload.len()).then_some(value)
 }
 

@@ -21,29 +21,74 @@ fn valid_blob(blob: &str) -> bool {
 }
 
 fn split_token(token: &str) -> Option<SplitPos> {
-    match token {
-        "host" => Some(SplitPos::Host),
-        "end_host" => Some(SplitPos::EndHost),
-        "sld" => Some(SplitPos::Sld),
-        "method" => Some(SplitPos::Method),
-        "mid" => Some(SplitPos::Mid),
-        _ => token
-            .strip_prefix("offset:")
-            .and_then(|v| v.parse::<usize>().ok())
-            .map(SplitPos::Offset),
+    let base_token = |name: &str| -> Option<SplitPos> {
+        match name {
+            "host" => Some(SplitPos::Host),
+            "endhost" | "end_host" => Some(SplitPos::EndHost),
+            "sld" => Some(SplitPos::Sld),
+            "sld_start" => Some(SplitPos::SldStart),
+            "midsld" => Some(SplitPos::MidSld),
+            "method" => Some(SplitPos::Method),
+            "mid" => Some(SplitPos::Mid),
+            _ => None,
+        }
+    };
+    if let Some(base) = base_token(token) {
+        return Some(base);
     }
+    if let Some(n) = token
+        .strip_prefix("offset:")
+        .and_then(|v| v.parse::<usize>().ok())
+    {
+        return Some(SplitPos::Offset(n));
+    }
+    // Маркеры с дельтой zapret2: `sld+3`, `endhost-1`, `midsld+2`, …
+    for (idx, ch) in token.char_indices() {
+        if ch == '+' || ch == '-' {
+            if idx == 0 {
+                continue;
+            }
+            let (name, suffix) = token.split_at(idx);
+            let Some(base) = base_token(name) else {
+                continue;
+            };
+            let Ok(n) = suffix[1..].parse::<usize>() else {
+                continue;
+            };
+            let plus = ch == '+';
+            return Some(match (base, plus) {
+                (SplitPos::Host, true) => SplitPos::HostPlus(n),
+                (SplitPos::Host, false) => SplitPos::HostMinus(n),
+                (SplitPos::EndHost, true) => SplitPos::EndHostPlus(n),
+                (SplitPos::EndHost, false) => SplitPos::EndHostMinus(n),
+                (SplitPos::Sld, true) => SplitPos::SldPlus(n),
+                (SplitPos::Sld, false) => SplitPos::SldMinus(n),
+                (SplitPos::SldStart, true) => SplitPos::SldStartPlus(n),
+                (SplitPos::SldStart, false) => SplitPos::SldStartMinus(n),
+                (SplitPos::MidSld, true) => SplitPos::MidSldPlus(n),
+                (SplitPos::MidSld, false) => SplitPos::MidSldMinus(n),
+                _ => return None,
+            });
+        }
+    }
+    // Число без префикса — абсолютное смещение (как `pos=1` в zapret2).
+    token.parse::<usize>().ok().map(SplitPos::Offset)
 }
 
 fn fooling_token(token: &str, server_ttl: Option<u8>) -> Option<Fooling> {
     match token {
         "badsum" => Some(Fooling::BadSum),
         "md5sig" => Some(Fooling::Md5Sig),
+        "ipidzero" | "ip_id_zero" => Some(Fooling::IpIdZero),
         _ => {
             if let Some(n) = token.strip_prefix("ttl:") {
                 return n.parse::<u8>().ok().map(Fooling::Ttl);
             }
             if let Some(n) = token.strip_prefix("badseq:") {
                 return n.parse::<i32>().ok().map(Fooling::BadSeq);
+            }
+            if let Some(n) = token.strip_prefix("badack:") {
+                return n.parse::<i32>().ok().map(Fooling::BadAck);
             }
             if let Some(n) = token.strip_prefix("tcpts:") {
                 return n.parse::<i32>().ok().map(Fooling::TcpTs);
@@ -71,6 +116,8 @@ fn strategy_fooling_token(f: &StrategyFooling) -> Option<String> {
         }
         StrategyFooling::BadSum => Some("badsum".to_string()),
         StrategyFooling::BadSeq(d) => Some(format!("badseq:{d}")),
+        StrategyFooling::BadAck(d) => Some(format!("badack:{d}")),
+        StrategyFooling::IpIdZero => Some("ipidzero".to_string()),
         StrategyFooling::Md5Sig => Some("md5sig".to_string()),
         StrategyFooling::TcpTs(n) => Some(format!("tcpts:{n}")),
         StrategyFooling::LuaDesync { .. } => None,
@@ -96,6 +143,7 @@ fn plan_from_table(table: &Table, server_ttl: Option<u8>) -> Result<DesyncPlan, 
         multidisorder: false,
         tls_mod: None,
         tcpseg: None,
+        extra_fakes: Vec::new(),
     };
 
     if let Some(v) = table.get::<Option<bool>>("disorder").map_err(|e| e.to_string())? {

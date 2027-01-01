@@ -23,7 +23,8 @@ function Require-File([string]$path) {
 Install-Test
 @('umbranet-wifi.exe', 'uninstall.exe', 'core/dpi/driver/loopback_probe.exe', 'core/dpi/driver/WinDivert.dll',
   'core/dpi/driver/WinDivert64.sys', 'core/dpi/driver/LICENSE-WinDivert.txt',
-  'core/dpi/driver/NOTICE.txt', 'strtegs_Uz/uz1-next.json') | ForEach-Object { Require-File $_ }
+  'core/dpi/driver/NOTICE.txt', 'strtegs_Uz/uz1-next.json', 'strtegs_Uz/universal-alt11.json',
+  'strtegs_Uz/universal-general.json', 'strtegs_Uz/universal-prims.json') | ForEach-Object { Require-File $_ }
 if (Test-Path (Join-Path $install 'core/dpi/defaults/pass-through.json')) { throw 'Duplicate default strategy is present' }
 if (!(Test-Path (Join-Path $install 'logs') -PathType Container)) { throw 'Missing logs directory' }
 $expected = @{
@@ -48,16 +49,24 @@ $uz1NextInstalled = Join-Path $install 'strtegs_Uz/uz1-next.json'
 if ((Get-FileHash -LiteralPath $uz1NextSource -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $uz1NextInstalled -Algorithm SHA256).Hash) {
     throw 'Installed uz1-next.json differs from the repository file'
 }
+foreach ($bundled in @('universal-alt11.json', 'universal-general.json', 'universal-prims.json')) {
+    $src = Join-Path (Join-Path $PSScriptRoot '../..') "strtegs_Uz/$bundled"
+    $dst = Join-Path $install "strtegs_Uz/$bundled"
+    if ((Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash) {
+        throw "Installed $bundled differs from the repository file"
+    }
+}
 # Reinstall without touching user-modified strategies or user-generated data.
 Set-Content -LiteralPath (Join-Path $install 'strtegs_Uz/pass-through.json') -Value 'user strategy' -NoNewline
 Set-Content -LiteralPath (Join-Path $install 'strtegs_Uz/custom.json') -Value 'user custom' -NoNewline
 Set-Content -LiteralPath (Join-Path $install 'strtegs_Uz/quic-bypass.json') -Value 'user quic strategy' -NoNewline
 Set-Content -LiteralPath (Join-Path $install 'strtegs_Uz/uz1-next.json') -Value 'user uz1 next strategy' -NoNewline
+Set-Content -LiteralPath (Join-Path $install 'strtegs_Uz/universal-alt11.json') -Value 'user universal alt11 strategy' -NoNewline
 Set-Content -LiteralPath (Join-Path $install 'core/dpi/selection.json') -Value 'user selection' -NoNewline
 Set-Content -LiteralPath (Join-Path $install 'logs/test.txt') -Value 'user log' -NoNewline
 Install-Test
 Require-Appearance
-foreach ($pair in @(@('strtegs_Uz/pass-through.json','user strategy'), @('strtegs_Uz/custom.json','user custom'), @('strtegs_Uz/quic-bypass.json','user quic strategy'), @('strtegs_Uz/uz1-next.json','user uz1 next strategy'), @('core/dpi/selection.json','user selection'), @('logs/test.txt','user log'))) {
+foreach ($pair in @(@('strtegs_Uz/pass-through.json','user strategy'), @('strtegs_Uz/custom.json','user custom'), @('strtegs_Uz/quic-bypass.json','user quic strategy'), @('strtegs_Uz/uz1-next.json','user uz1 next strategy'), @('strtegs_Uz/universal-alt11.json','user universal alt11 strategy'), @('core/dpi/selection.json','user selection'), @('logs/test.txt','user log'))) {
     if ((Get-Content -Raw -LiteralPath (Join-Path $install $pair[0])) -ne $pair[1]) { throw "Reinstall changed user file: $($pair[0])" }
 }
 # Uninstaller should remove app files but not the user's selections, strategies or logs.
@@ -77,9 +86,9 @@ Require-Appearance
 & (Join-Path $PSScriptRoot 'smoke-full-uninstall.ps1') -Install $install -AppearanceDir $appearanceDir
 # A fresh installation after full removal must not revive prior data.
 Install-Test
-@('strtegs_Uz/uz1-next.json') | ForEach-Object { Require-File $_ }
-# В установщике зашита только уз1-next: всё остальное после полного удаления
-# возрождаться не должно (иначе одна стратегия — ложь).
+@('strtegs_Uz/uz1-next.json', 'strtegs_Uz/universal-alt11.json', 'strtegs_Uz/universal-general.json', 'strtegs_Uz/universal-prims.json') | ForEach-Object { Require-File $_ }
+# В установщике зашиты uz1-next и universal-*; остальные после полного удаления
+# возрождаться не должны.
 foreach ($path in @('strtegs_Uz/uz1.json','strtegs_Uz/pass-through.json','strtegs_Uz/quic-bypass.json','strtegs_Uz/discord-voice.json','strtegs_Uz/youtube-discord-ultra.json','strtegs_Uz/youtube-ts.json','strtegs_Uz/youtube-fakedsplit.json','strtegs_Uz/youtube-seqovl.json','strtegs_Uz/custom.json')) {
     if (Test-Path -LiteralPath (Join-Path $install $path)) { throw "Fresh install revived non-bundled strategy: $path" }
 }

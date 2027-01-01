@@ -326,6 +326,7 @@ impl Uz1Plan {
             multidisorder: false,
             tls_mod: None,
             tcpseg: None,
+            extra_fakes: Vec::new(),
         };
 
         // Позиция разреза: в Uz1 это split-pos. Без неё multisplit режет середину.

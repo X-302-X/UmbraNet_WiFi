@@ -868,7 +868,7 @@ pub fn dpi_engine_stats(state: State<'_, StrategyState>) -> Result<String, Strin
         };
         let hosts: Vec<String> = snapshot.hosts.iter().map(|h| quote(h)).collect();
         return Ok(format!(
-            "{{\"running\":{},\"seen\":{},\"tcp_desynced\":{},\"udp_desynced\":{},\"hosts_matched\":{},\"udp_bindings\":{},\"packets_changed\":{},\"uptime_secs\":{},\"payload_filtered\":{},\"tcp_ech\":{},\"tcp_no_host\":{},\"tcp_host_miss\":{},\"tcp_by_address\":{},\"udp_unbound\":{},\"quic_sni_matched\":{},\"quic_sni_miss\":{},\"quic_flows_full\":{},\"strategy\":{},\"hosts\":[{}]}}",
+            "{{\"running\":{},\"seen\":{},\"tcp_desynced\":{},\"udp_desynced\":{},\"hosts_matched\":{},\"udp_bindings\":{},\"packets_changed\":{},\"uptime_secs\":{},\"payload_filtered\":{},\"tcp_ech\":{},\"tcp_no_host\":{},\"tcp_host_miss\":{},\"tcp_by_address\":{},\"udp_unbound\":{},\"quic_sni_matched\":{},\"quic_sni_miss\":{},\"quic_flows_full\":{},\"ipfrag_applied\":{},\"wg_faked\":{},\"wssize_clamped\":{},\"wssize_compensated\":{},\"http_tampered\":{},\"udp_len_applied\":{},\"dht_applied\":{},\"synack_sent\":{},\"strategy\":{},\"hosts\":[{}]}}",
             running,
             snapshot.seen,
             snapshot.tcp_desynced,
@@ -886,6 +886,14 @@ pub fn dpi_engine_stats(state: State<'_, StrategyState>) -> Result<String, Strin
             snapshot.quic_sni_matched,
             snapshot.quic_sni_miss,
             snapshot.quic_flows_full,
+            snapshot.ipfrag_applied,
+            snapshot.wg_faked,
+            snapshot.wssize_clamped,
+            snapshot.wssize_compensated,
+            snapshot.http_tampered,
+            snapshot.udp_len_applied,
+            snapshot.dht_applied,
+            snapshot.synack_sent,
             armed,
             hosts.join(",")
         ));
@@ -893,7 +901,7 @@ pub fn dpi_engine_stats(state: State<'_, StrategyState>) -> Result<String, Strin
     #[cfg(not(all(windows, target_arch = "x86_64")))]
     {
         let _ = state;
-        Ok("{\"running\":false,\"seen\":0,\"tcp_desynced\":0,\"udp_desynced\":0,\"hosts_matched\":0,\"udp_bindings\":0,\"packets_changed\":0,\"uptime_secs\":0,\"payload_filtered\":0,\"tcp_ech\":0,\"tcp_no_host\":0,\"tcp_host_miss\":0,\"tcp_by_address\":0,\"udp_unbound\":0,\"quic_sni_matched\":0,\"quic_sni_miss\":0,\"quic_flows_full\":0,\"strategy\":null,\"hosts\":[]}".to_string())
+        Ok("{\"running\":false,\"seen\":0,\"tcp_desynced\":0,\"udp_desynced\":0,\"hosts_matched\":0,\"udp_bindings\":0,\"packets_changed\":0,\"uptime_secs\":0,\"payload_filtered\":0,\"tcp_ech\":0,\"tcp_no_host\":0,\"tcp_host_miss\":0,\"tcp_by_address\":0,\"udp_unbound\":0,\"quic_sni_matched\":0,\"quic_sni_miss\":0,\"quic_flows_full\":0,\"ipfrag_applied\":0,\"wg_faked\":0,\"wssize_clamped\":0,\"wssize_compensated\":0,\"http_tampered\":0,\"udp_len_applied\":0,\"dht_applied\":0,\"synack_sent\":0,\"strategy\":null,\"hosts\":[]}".to_string())
     }
 }
 

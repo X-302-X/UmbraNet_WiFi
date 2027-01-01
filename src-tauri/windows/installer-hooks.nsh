@@ -18,9 +18,13 @@
   CreateDirectory "$INSTDIR\logs"
   IfErrors 0 +2
     Abort "Cannot create application directories."
-  ; Единственная зашитая стратегия — uz1-next (UX: «выбери сервисы → Старт»).
-  ; Остальные живут только в репозитории (резерв и тесты), не в установщике.
+  ; Зашитые стратегии: uz1-next (дефолт) + universal-варианты, чтобы они
+  ; доходили до установленной программы и были выбираемы в «Стратегиях».
+  ; Файл кладётся только если его ещё нет (обновление не затирает правки).
   !insertmacro UMBRA_INSTALL_STRATEGY "uz1next" "uz1-next.json"
+  !insertmacro UMBRA_INSTALL_STRATEGY "univalt11" "universal-alt11.json"
+  !insertmacro UMBRA_INSTALL_STRATEGY "univgeneral" "universal-general.json"
+  !insertmacro UMBRA_INSTALL_STRATEGY "univprims" "universal-prims.json"
   SetOutPath "$INSTDIR"
 !macroend
 

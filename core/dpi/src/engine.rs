@@ -407,6 +407,8 @@ impl Engine {
                 }
                 StrategyFooling::BadSum => Some(Fooling::BadSum),
                 StrategyFooling::BadSeq(d) => Some(Fooling::BadSeq(d)),
+                StrategyFooling::BadAck(d) => Some(Fooling::BadAck(d)),
+                StrategyFooling::IpIdZero => Some(Fooling::IpIdZero),
                 StrategyFooling::Md5Sig => Some(Fooling::Md5Sig),
                 StrategyFooling::TcpTs(n) => Some(Fooling::TcpTs(n)),
                 StrategyFooling::LuaDesync { .. } => None,

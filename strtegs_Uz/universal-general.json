@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "id": "universal-general",
+  "name": "Универсальный general: multisplit pos=1 seqovl=681 + QUIC/DHT",
+  "actions": [
+    {
+      "split": {
+        "positions": [{ "offset": 1 }],
+        "payload": "tls_client_hello,http_req"
+      }
+    },
+    {
+      "seq_overlap": {
+        "bytes": 681,
+        "pattern": "{bin}\\tls_clienthello_www_google_com.bin",
+        "payload": "tls_client_hello,http_req"
+      }
+    },
+    { "http_domcase": { "payload": "http_req" } },
+    { "http_hostcase": { "spell": "hOsT", "payload": "http_req" } },
+    { "http_unixeol": { "payload": "http_req" } },
+    { "http_methodeol": { "payload": "http_req" } },
+    {
+      "udp_fake": {
+        "repeats": 6,
+        "fooling": [{ "ttl": 2 }, "bad_sum"],
+        "payload": "quic_initial,discord_ip_discovery,stun",
+        "blob": "quic_google"
+      }
+    },
+    { "udp_len": { "increment": 32, "min": 1200, "max": 1300, "payload": "quic_initial" } },
+    { "dht_dn": { "dn": 3, "payload": "dht" } }
+  ]
+}

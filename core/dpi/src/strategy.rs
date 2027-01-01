@@ -2,7 +2,8 @@ use crate::traffic::application::{
     payload_allowed, payload_matches, validate_payload_filter, L7Payload,
 };
 use crate::traffic::desync::{
-    auto_ttl, load_pattern_blob, DesyncPlan, Fooling, SplitPos, TcpSegPlan, TlsModOptions,
+    auto_ttl, load_pattern_blob, DesyncPlan, FakeGroupPlan, Fooling, SplitPos, TcpSegPlan,
+    TlsModOptions,
 };
 use serde::{Deserialize, Serialize};
 
@@ -50,8 +51,24 @@ impl Action {
 pub enum StrategySplitPos {
     Offset(usize),
     Host,
+    HostPlus(usize),
+    HostMinus(usize),
     EndHost,
+    EndHostPlus(usize),
+    EndHostMinus(usize),
     Sld,
+    SldPlus(usize),
+    SldMinus(usize),
+    /// Начало метки второго уровня (zapret2 `sld`).
+    SldStart,
+    /// `sld+N` в zapret2 (напр. `{"sld_start_plus":3}`).
+    SldStartPlus(usize),
+    SldStartMinus(usize),
+    /// Середина метки второго уровня (zapret2 `midsld`).
+    MidSld,
+    /// `midsld+N` в zapret2 (напр. `{"midsld_plus":2}`).
+    MidSldPlus(usize),
+    MidSldMinus(usize),
     Method,
     Mid,
 }
@@ -103,6 +120,11 @@ pub enum StrategyFooling {
     },
     BadSum,
     BadSeq(i32),
+    /// `tcp_ack=N`: сдвиг acknowledgment number fake-пакета
+    /// (Flowseal ALT11: `tcp_ack=-66000` вместе с `bad_seq`).
+    BadAck(i32),
+    /// `ip_id=zero`: нулевой IPv4 ID fake-пакета/сегментов.
+    IpIdZero,
     Md5Sig,
     /// `tcp_ts=N`: прибавление N к TCP timestamp.
     /// В Flowseal 2.0.0 основной метод fooling, обычно `tcp_ts=-600000`.
@@ -182,6 +204,12 @@ pub enum Action {
         /// dupsid, rndsni, sni=, padencap. Настоящий пакет не меняется.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tls_mod: Option<StrategyTlsMod>,
+        /// Именованный blob вместо копии настоящего payload
+        /// (`fake:blob=zero4` в Flowseal ALT11): `zero4`, `stun`/`stun2`,
+        /// файлы образцов или алиасы QUIC/ClientHello из реестра движка.
+        /// Без поля fake копирует настоящий payload (как раньше).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        blob: Option<String>,
     },
     Split {
         positions: Vec<StrategySplitPos>,
@@ -563,6 +591,14 @@ impl Strategy {
                     validate_sni(name)?;
                 }
             }
+            if let Action::Fake {
+                blob: Some(name), ..
+            } = action
+            {
+                if name.is_empty() || load_pattern_blob(name).is_empty() {
+                    return Err(format!("Неизвестный blob для fake: {name}"));
+                }
+            }
             if let Action::UdpLen {
                 increment,
                 min,
@@ -756,6 +792,7 @@ impl Strategy {
             multidisorder: false,
             tls_mod: None,
             tcpseg: None,
+            extra_fakes: Vec::new(),
         };
         for action in &self.actions {
             if !payload_allowed(action.payload_filter(), Some(payload)) {
@@ -770,16 +807,10 @@ impl Strategy {
                     fooling,
                     sni,
                     tls_mod,
+                    blob,
                     ..
                 } => {
-                    plan.fake = true;
-                    plan.fake_repeats = (*repeats).max(1);
-                    if plan.tls_sni.is_none() {
-                        plan.tls_sni.clone_from(sni);
-                    }
-                    if plan.tls_mod.is_none() {
-                        plan.tls_mod = tls_mod.as_ref().map(|t| t.to_options());
-                    }
+                    let mut mapped_fooling: Vec<Fooling> = Vec::new();
                     for f in fooling {
                         let mapped = match *f {
                             StrategyFooling::Ttl(t) => Fooling::Ttl(t),
@@ -791,6 +822,8 @@ impl Strategy {
                             }
                             StrategyFooling::BadSum => Fooling::BadSum,
                             StrategyFooling::BadSeq(d) => Fooling::BadSeq(d),
+                            StrategyFooling::BadAck(d) => Fooling::BadAck(d),
+                            StrategyFooling::IpIdZero => Fooling::IpIdZero,
                             StrategyFooling::Md5Sig => Fooling::Md5Sig,
                             StrategyFooling::TcpTs(n) => Fooling::TcpTs(n),
                             StrategyFooling::LuaDesync { .. } => {
@@ -799,7 +832,37 @@ impl Strategy {
                                 Fooling::Ttl(1) // заглушка для плана, реальный вызов в engine
                             }
                         };
-                        plan.fooling.push(mapped);
+                        if mapped == Fooling::IpIdZero {
+                            // `ip_id=zero` у fake в Flowseal ALT11 относится
+                            // и к настоящим сегментам multisplit.
+                            plan.ip_id_zero = true;
+                        }
+                        mapped_fooling.push(mapped);
+                    }
+                    let payload = match blob {
+                        Some(name) if !name.is_empty() => load_pattern_blob(name),
+                        _ => Vec::new(),
+                    };
+                    let group_tls_mod = tls_mod.as_ref().map(|t| t.to_options());
+                    if !plan.fake && plan.extra_fakes.is_empty() {
+                        // Первый fake-инстанс — основная группа плана.
+                        plan.fake = true;
+                        plan.fake_repeats = (*repeats).max(1);
+                        plan.fake_payload = payload;
+                        plan.tls_sni.clone_from(sni);
+                        plan.tls_mod = group_tls_mod;
+                        plan.fooling.extend(mapped_fooling);
+                    } else {
+                        // Последующие — отдельные группы цепочки zapret2:
+                        // раньше они перезаписывали repeats и молча теряли
+                        // чужие blob/tls_mod.
+                        plan.extra_fakes.push(FakeGroupPlan {
+                            payload,
+                            repeats: (*repeats).max(1),
+                            fooling: mapped_fooling,
+                            tls_mod: group_tls_mod,
+                            sni: sni.clone(),
+                        });
                     }
                 }
                 Action::Split { positions, .. } => {
@@ -849,10 +912,15 @@ impl Strategy {
                             }
                             StrategyFooling::BadSum => Fooling::BadSum,
                             StrategyFooling::BadSeq(d) => Fooling::BadSeq(d),
+                            StrategyFooling::BadAck(d) => Fooling::BadAck(d),
+                            StrategyFooling::IpIdZero => Fooling::IpIdZero,
                             StrategyFooling::Md5Sig => Fooling::Md5Sig,
                             StrategyFooling::TcpTs(n) => Fooling::TcpTs(n),
                             StrategyFooling::LuaDesync { .. } => Fooling::Ttl(1),
                         };
+                        if mapped == Fooling::IpIdZero {
+                            plan.ip_id_zero = true;
+                        }
                         plan.fooling.push(mapped);
                     }
                 }
@@ -905,6 +973,8 @@ impl Strategy {
                             }
                             StrategyFooling::BadSum => Some(Fooling::BadSum),
                             StrategyFooling::BadSeq(d) => Some(Fooling::BadSeq(d)),
+                            StrategyFooling::BadAck(d) => Some(Fooling::BadAck(d)),
+                            StrategyFooling::IpIdZero => Some(Fooling::IpIdZero),
                             StrategyFooling::Md5Sig => Some(Fooling::Md5Sig),
                             StrategyFooling::TcpTs(n) => Some(Fooling::TcpTs(n)),
                             StrategyFooling::LuaDesync { .. } => None,
@@ -976,6 +1046,8 @@ impl Strategy {
                             }
                             StrategyFooling::BadSum => Fooling::BadSum,
                             StrategyFooling::BadSeq(d) => Fooling::BadSeq(d),
+                            StrategyFooling::BadAck(d) => Fooling::BadAck(d),
+                            StrategyFooling::IpIdZero => Fooling::IpIdZero,
                             StrategyFooling::Md5Sig => Fooling::Md5Sig,
                             StrategyFooling::TcpTs(n) => Fooling::TcpTs(n),
                             StrategyFooling::LuaDesync { .. } => Fooling::Ttl(1),
@@ -1005,7 +1077,8 @@ impl Strategy {
                         StrategyFooling::BadSum => Some(Fooling::BadSum),
                         // BadSeq/Md5Sig имеют смысл только для TCP.
                         StrategyFooling::TcpTs(n) => Some(Fooling::TcpTs(n)),
-                        StrategyFooling::BadSeq(_) | StrategyFooling::Md5Sig => None,
+                        StrategyFooling::IpIdZero => Some(Fooling::IpIdZero),
+                        StrategyFooling::BadSeq(_) | StrategyFooling::BadAck(_) | StrategyFooling::Md5Sig => None,
                         // LuaDesync описывается отдельным действием Action::LuaDesync.
                         StrategyFooling::LuaDesync { .. } => None,
                     })
@@ -1058,7 +1131,8 @@ impl Strategy {
                         StrategyFooling::BadSum => Some(Fooling::BadSum),
                         StrategyFooling::TcpTs(n) => Some(Fooling::TcpTs(n)),
                         // BadSeq/Md5Sig имеют смысл только для TCP.
-                        StrategyFooling::BadSeq(_) | StrategyFooling::Md5Sig => None,
+                        StrategyFooling::IpIdZero => Some(Fooling::IpIdZero),
+                        StrategyFooling::BadSeq(_) | StrategyFooling::BadAck(_) | StrategyFooling::Md5Sig => None,
                         StrategyFooling::LuaDesync { .. } => None,
                     })
                     .collect();
@@ -1102,7 +1176,8 @@ impl Strategy {
                         StrategyFooling::AutoTtl { min, .. } => Some(Fooling::Ttl(min.max(1))),
                         StrategyFooling::BadSum => Some(Fooling::BadSum),
                         StrategyFooling::TcpTs(n) => Some(Fooling::TcpTs(n)),
-                        StrategyFooling::BadSeq(_) | StrategyFooling::Md5Sig => None,
+                        StrategyFooling::IpIdZero => Some(Fooling::IpIdZero),
+                        StrategyFooling::BadSeq(_) | StrategyFooling::BadAck(_) | StrategyFooling::Md5Sig => None,
                         StrategyFooling::LuaDesync { .. } => None,
                     })
                     .collect();
@@ -1193,8 +1268,20 @@ fn map_split_pos(p: &StrategySplitPos) -> SplitPos {
     match *p {
         StrategySplitPos::Offset(o) => SplitPos::Offset(o),
         StrategySplitPos::Host => SplitPos::Host,
+        StrategySplitPos::HostPlus(n) => SplitPos::HostPlus(n),
+        StrategySplitPos::HostMinus(n) => SplitPos::HostMinus(n),
         StrategySplitPos::EndHost => SplitPos::EndHost,
+        StrategySplitPos::EndHostPlus(n) => SplitPos::EndHostPlus(n),
+        StrategySplitPos::EndHostMinus(n) => SplitPos::EndHostMinus(n),
         StrategySplitPos::Sld => SplitPos::Sld,
+        StrategySplitPos::SldPlus(n) => SplitPos::SldPlus(n),
+        StrategySplitPos::SldMinus(n) => SplitPos::SldMinus(n),
+        StrategySplitPos::SldStart => SplitPos::SldStart,
+        StrategySplitPos::SldStartPlus(n) => SplitPos::SldStartPlus(n),
+        StrategySplitPos::SldStartMinus(n) => SplitPos::SldStartMinus(n),
+        StrategySplitPos::MidSld => SplitPos::MidSld,
+        StrategySplitPos::MidSldPlus(n) => SplitPos::MidSldPlus(n),
+        StrategySplitPos::MidSldMinus(n) => SplitPos::MidSldMinus(n),
         StrategySplitPos::Method => SplitPos::Method,
         StrategySplitPos::Mid => SplitPos::Mid,
     }

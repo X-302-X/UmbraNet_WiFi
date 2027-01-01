@@ -177,6 +177,11 @@
       `quic мимо ${d.quic_sni_miss || 0}`,
       `ech ${d.tcp_ech || 0}`,
       `отфильтровано ${d.payload_filtered || 0}`,
+      `http ${d.http_tampered || 0}`,
+      `udp_len ${d.udp_len_applied || 0}`,
+      `dht ${d.dht_applied || 0}`,
+      `synack ${d.synack_sent || 0}`,
+      `ipfrag ${d.ipfrag_applied || 0}`,
     ].join(" · ");
     const armed = d.strategy ? ` · стратегия ${d.strategy}` : "";
     const hosts = Array.isArray(d.hosts) ? d.hosts.filter(Boolean) : [];
@@ -208,7 +213,12 @@
       ` · quic ${d.quic_sni_matched || 0}` +
       ` · quic мимо ${d.quic_sni_miss || 0}` +
       ` · ech ${d.tcp_ech || 0}` +
-      ` · отфильтровано ${d.payload_filtered || 0}`
+      ` · отфильтровано ${d.payload_filtered || 0}` +
+      ` · http ${d.http_tampered || 0}` +
+      ` · udp_len ${d.udp_len_applied || 0}` +
+      ` · dht ${d.dht_applied || 0}` +
+      ` · synack ${d.synack_sent || 0}` +
+      ` · ipfrag ${d.ipfrag_applied || 0}`
     );
   }
 
